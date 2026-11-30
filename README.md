@@ -18,7 +18,7 @@ It is built with [Tauri 2](https://tauri.app), Rust and React. Its look follows 
 
 ## Features
 
-- **Instant grid.** Card contents appear as soon as the file list is read. Previews and capture dates fill in after that, starting with the photos on screen.
+- **Instant grid.** Card contents appear as soon as the file list is read. Previews and capture dates fill in after that, starting with the photos on screen and those next to them, in the direction you scroll.
 - **Embedded previews.** Thumbnails come from the JPEG every camera embeds inside its RAW files, so no RAW decoding is needed. Usually only the first few MB of each file are read.
 - **Works with most cameras:**
   - RAW: ORF, ORI, ARW, SR2, CR2, CR3, CRW, NEF, NRW, RAF, RW2, DNG, PEF, SRW, 3FR, IIQ, ERF, MEF, MOS, MRW, X3F, KDC, DCR;

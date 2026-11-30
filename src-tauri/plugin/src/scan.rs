@@ -140,8 +140,77 @@ pub struct Session {
 
 struct Sched {
     claimed: Vec<bool>,
-    cursor: usize,
+    claimed_count: usize,
     visible: (usize, usize),
+    /// Scroll direction inferred from the last `set_visible`: true = towards the end.
+    forward: bool,
+    /// Everything in `[visible.1, up)` is claimed, so the search outward from
+    /// the viewport never rescans claimed runs. Reset when the viewport moves.
+    up: usize,
+    /// Everything in `[down, visible.0)` is claimed.
+    down: usize,
+}
+
+impl Sched {
+    fn new(n: usize) -> Self {
+        Sched { claimed: vec![false; n], claimed_count: 0, visible: (0, 0), forward: true, up: 0, down: 0 }
+    }
+
+    fn set_visible(&mut self, start: usize, end: usize) {
+        let n = self.claimed.len();
+        let (start, end) = (start.min(n), end.min(n));
+        if (start, end) == self.visible {
+            return;
+        }
+        if start != self.visible.0 {
+            self.forward = start > self.visible.0;
+        }
+        self.visible = (start, end.max(start));
+        self.up = self.visible.1;
+        self.down = start;
+    }
+
+    fn take(&mut self, i: usize) -> Option<usize> {
+        self.claimed[i] = true;
+        self.claimed_count += 1;
+        Some(i)
+    }
+
+    /// Next item to process: the visible ones, then 3 viewports ahead in the
+    /// scroll direction, then 1 behind, then whatever is nearest. Runs under the
+    /// `sched` lock for every item, so it does no I/O and stays amortized O(viewport).
+    fn claim(&mut self) -> Option<usize> {
+        if self.claimed_count >= self.claimed.len() {
+            return None;
+        }
+        let (vs, ve) = self.visible;
+        for i in vs..ve {
+            if !self.claimed[i] {
+                return self.take(i);
+            }
+        }
+        while self.up < self.claimed.len() && self.claimed[self.up] {
+            self.up += 1;
+        }
+        while self.down > 0 && self.claimed[self.down - 1] {
+            self.down -= 1;
+        }
+        // Distances from the viewport edge; None when that side is exhausted.
+        let up = (self.up < self.claimed.len()).then(|| (self.up, self.up - ve));
+        let down = (self.down > 0).then(|| (self.down - 1, vs - self.down));
+        let h = (ve - vs).max(1);
+        let (ahead, behind, ahead_len, behind_len) =
+            if self.forward { (up, down, 3 * h, h) } else { (down, up, 3 * h, h) };
+        let pick = match (ahead, behind) {
+            (Some(a), _) if a.1 < ahead_len => a,
+            (_, Some(b)) if b.1 < behind_len => b,
+            (Some(a), Some(b)) => if b.1 < a.1 { b } else { a },
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => return None,
+        };
+        self.take(pick.0)
+    }
 }
 
 static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
@@ -370,7 +439,7 @@ impl Session {
             items,
             state,
             cancelled: AtomicBool::new(false),
-            sched: Mutex::new(Sched { claimed: vec![false; n], cursor: 0, visible: (0, 0) }),
+            sched: Mutex::new(Sched::new(n)),
             dirty: Mutex::new(Vec::new()),
             emit,
             verify_tx: Mutex::new(None),
@@ -383,29 +452,11 @@ impl Session {
     }
 
     pub fn set_visible(&self, start: usize, end: usize) {
-        self.sched.lock().visible = (start, end);
+        self.sched.lock().set_visible(start, end);
     }
 
-    /// Next item to process: visible ones first, then in order.
     fn claim(&self) -> Option<usize> {
-        let mut s = self.sched.lock();
-        let (vs, ve) = s.visible;
-        let ve = ve.min(s.claimed.len());
-        for i in vs.min(ve)..ve {
-            if !s.claimed[i] {
-                s.claimed[i] = true;
-                return Some(i);
-            }
-        }
-        while s.cursor < s.claimed.len() {
-            let i = s.cursor;
-            s.cursor += 1;
-            if !s.claimed[i] {
-                s.claimed[i] = true;
-                return Some(i);
-            }
-        }
-        None
+        self.sched.lock().claim()
     }
 
     pub fn mark_dirty(&self, id: u32) {
@@ -659,6 +710,48 @@ pub fn start_workers(s: &Arc<Session>, cache: Arc<ThumbCache>, on_meta: Arc<dyn 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn drain(s: &mut Sched) -> Vec<usize> {
+        std::iter::from_fn(|| s.claim()).collect()
+    }
+
+    #[test]
+    fn claims_visible_then_ahead_then_behind_then_nearest() {
+        let mut s = Sched::new(100);
+        s.set_visible(40, 44); // forward by default
+        let order = drain(&mut s);
+        assert_eq!(&order[..4], &[40, 41, 42, 43]);
+        assert_eq!(&order[4..16], &(44..56).collect::<Vec<_>>()[..]); // 3 viewports ahead
+        assert_eq!(&order[16..20], &[39, 38, 37, 36]); // 1 behind
+        assert_eq!(&order[20..29], &[35, 34, 33, 32, 31, 30, 29, 28, 56]); // then nearest first, by distance from the viewport
+        let mut sorted = order.clone();
+        sorted.sort();
+        assert_eq!(sorted, (0..100).collect::<Vec<_>>());
+        assert_eq!(s.claim(), None);
+    }
+
+    #[test]
+    fn scrolling_up_prefers_items_above() {
+        let mut s = Sched::new(100);
+        s.set_visible(50, 54);
+        s.set_visible(40, 44);
+        let order = drain(&mut s);
+        assert_eq!(&order[..4], &[40, 41, 42, 43]);
+        assert_eq!(&order[4..16], &[39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28]);
+        assert_eq!(&order[16..20], &[44, 45, 46, 47]);
+        assert_eq!(order.len(), 100);
+    }
+
+    #[test]
+    fn new_viewport_resets_search_and_claims_each_once() {
+        let mut s = Sched::new(30);
+        s.set_visible(0, 3);
+        let mut seen = vec![s.claim().unwrap(), s.claim().unwrap(), s.claim().unwrap(), s.claim().unwrap()];
+        s.set_visible(25, 40); // clamped past the end
+        seen.extend(drain(&mut s));
+        seen.sort();
+        assert_eq!(seen, (0..30).collect::<Vec<_>>());
+    }
 
     fn sf(path: &str, kind: Kind) -> SourceFile {
         let p = PathBuf::from(path);
