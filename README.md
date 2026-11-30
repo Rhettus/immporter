@@ -300,7 +300,7 @@ The frontend ([src/](src)) is React with zustand for state and `@tanstack/react-
 | [volumes.rs](src-tauri/src/volumes.rs) | Mounted volume list, polled every 2 s for insert/eject |
 | [scan.rs](src-tauri/src/scan.rs) | Stat-only walk, RAW+JPEG pairing, prioritised metadata/preview workers |
 | [metadata.rs](src-tauri/src/metadata.rs) | Capture date and camera identity (rawler → kamadak-exif → file times) |
-| [preview.rs](src-tauri/src/preview.rs) | Embedded-JPEG finder, thumbnail generation, disk cache |
+| [preview.rs](src-tauri/src/preview.rs) | Embedded-JPEG finder (smallest preview big enough for a tile), thumbnail generation, disk cache |
 | [dedupe.rs](src-tauri/src/dedupe.rs) | Three-stage duplicate detection |
 | [dest_index.rs](src-tauri/src/dest_index.rs) | Incremental index of the destination library |
 | [template.rs](src-tauri/src/template.rs) | Folder and file-name templates |

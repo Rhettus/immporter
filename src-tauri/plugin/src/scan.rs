@@ -579,17 +579,16 @@ fn process_item(s: &Session, cache: &ThumbCache, idx: usize) {
 
 /// Return the JPEG bytes to build a thumbnail from.
 fn extract_preview(f: &SourceFile, prefix: Vec<u8>) -> Option<Vec<u8>> {
-    const GOOD_WIDTH: u16 = 640;
     let is_jpeg = f.kind == Kind::Jpeg;
-    let good = |h: &preview::JpegHit| h.width.max(h.height) >= GOOD_WIDTH;
-    let scan = preview::find_largest_jpeg(&prefix, is_jpeg);
+    let good = |h: &preview::JpegHit| h.width.max(h.height) as u32 >= preview::THUMB_MAX;
+    let scan = preview::find_thumb_jpeg(&prefix, is_jpeg);
     if let Some(h) = scan.best.as_ref().filter(|h| good(h)) {
         return Some(prefix[h.start..h.end].to_vec());
     }
     let mut fallback = scan.best.map(|h| prefix[h.start..h.end].to_vec());
     if scan.truncated && (prefix.len() as u64) < f.size {
         if let Ok(big) = readonly::read_prefix(&f.path, preview::PREFIX_LARGE) {
-            let scan = preview::find_largest_jpeg(&big, is_jpeg);
+            let scan = preview::find_thumb_jpeg(&big, is_jpeg);
             if let Some(h) = scan.best {
                 if good(&h) {
                     return Some(big[h.start..h.end].to_vec());

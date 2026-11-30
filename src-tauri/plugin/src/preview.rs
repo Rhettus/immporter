@@ -106,10 +106,12 @@ fn walk_jpeg(buf: &[u8], start: usize) -> Walk {
     }
 }
 
-/// Find the JPEG with the largest pixel area inside `buf`, ignoring any that
-/// start at `skip_offset_zero` (used for plain JPEG files, where offset 0 is the
-/// full-size image itself).
-pub fn find_largest_jpeg(buf: &[u8], skip_offset_zero: bool) -> JpegScan {
+/// Find the cheapest JPEG to build a thumbnail from inside `buf`: the smallest
+/// complete one whose long edge reaches `THUMB_MAX` (decoding a 24 MP preview
+/// for a 480 px tile is wasted work), else the largest complete one. Ignores any
+/// that start at `skip_offset_zero` (used for plain JPEG files, where offset 0
+/// is the full-size image itself).
+pub fn find_thumb_jpeg(buf: &[u8], skip_offset_zero: bool) -> JpegScan {
     let mut scan = JpegScan::default();
     let mut i = 0usize;
     while i + 3 < buf.len() {
@@ -122,7 +124,13 @@ pub fn find_largest_jpeg(buf: &[u8], skip_offset_zero: bool) -> JpegScan {
         match walk_jpeg(buf, start) {
             Walk::Complete(hit) => {
                 let area = |h: &JpegHit| h.width as u64 * h.height as u64;
-                if scan.best.as_ref().map_or(true, |b| area(&hit) > area(b)) {
+                let big = |h: &JpegHit| h.width.max(h.height) as u32 >= THUMB_MAX;
+                let better = scan.best.as_ref().map_or(true, |b| match (big(&hit), big(b)) {
+                    (true, true) => area(&hit) < area(b),
+                    (false, false) => area(&hit) > area(b),
+                    (is_big, _) => is_big,
+                });
+                if better {
                     scan.best = Some(hit.clone());
                 }
                 // Skip past this JPEG; nested EXIF thumbnails are smaller anyway.
@@ -242,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_largest_embedded_jpeg() {
+    fn finds_smallest_big_enough_jpeg() {
         let small = tiny_jpeg(32, 24);
         let big = tiny_jpeg(640, 480);
         let mut buf = vec![0x49, 0x49, 0x2A, 0x00];
@@ -252,7 +260,7 @@ mod tests {
         let big_start = buf.len();
         buf.extend(&big);
         buf.extend(std::iter::repeat(3u8).take(5000));
-        let scan = find_largest_jpeg(&buf, false);
+        let scan = find_thumb_jpeg(&buf, false);
         let best = scan.best.unwrap();
         assert_eq!((best.width, best.height), (640, 480));
         assert_eq!(best.start, big_start);
@@ -264,11 +272,49 @@ mod tests {
     }
 
     #[test]
+    fn prefers_smallest_jpeg_that_is_big_enough() {
+        let mut buf = vec![0u8; 16];
+        let mut starts = Vec::new();
+        for (w, h) in [(160, 120), (1600, 1200), (6000, 4000)] {
+            starts.push(buf.len());
+            buf.extend(tiny_jpeg(w, h));
+            buf.extend([9u8; 8]);
+        }
+        let scan = find_thumb_jpeg(&buf, false);
+        let best = scan.best.unwrap();
+        assert_eq!((best.width, best.height), (1600, 1200));
+        assert_eq!(best.start, starts[1]);
+        assert!(!scan.truncated);
+    }
+
+    #[test]
+    fn reports_truncation_beside_small_jpeg() {
+        let mut buf = tiny_jpeg(160, 120);
+        buf.extend([9u8; 8]);
+        let big = tiny_jpeg(6000, 4000);
+        buf.extend(&big[..big.len() / 2]);
+        let scan = find_thumb_jpeg(&buf, false);
+        assert_eq!(scan.best.unwrap().width, 160);
+        assert!(scan.truncated);
+    }
+
+    #[test]
+    fn only_small_jpegs_picks_the_largest() {
+        let mut buf = tiny_jpeg(160, 120);
+        buf.extend([9u8; 8]);
+        buf.extend(tiny_jpeg(320, 240));
+        buf.extend([9u8; 8]);
+        buf.extend(tiny_jpeg(64, 48));
+        let best = find_thumb_jpeg(&buf, false).best.unwrap();
+        assert_eq!((best.width, best.height), (320, 240));
+    }
+
+    #[test]
     fn reports_truncation() {
         let big = tiny_jpeg(640, 480);
         let mut buf = vec![0u8; 100];
         buf.extend(&big[..big.len() / 2]);
-        let scan = find_largest_jpeg(&buf, false);
+        let scan = find_thumb_jpeg(&buf, false);
         assert!(scan.best.is_none());
         assert!(scan.truncated);
     }
@@ -295,7 +341,7 @@ mod tests {
             let t = std::time::Instant::now();
             let buf = crate::readonly::read_prefix(&p, PREFIX_SMALL).unwrap();
             let meta = crate::metadata::read_meta(&buf, kind);
-            let scan = find_largest_jpeg(&buf, kind == crate::metadata::Kind::Jpeg);
+            let scan = find_thumb_jpeg(&buf, kind == crate::metadata::Kind::Jpeg);
             println!("{:?} {:?} {:?} truncated={} {:?}", p.file_name().unwrap(), meta, scan.best, scan.truncated, t.elapsed());
         }
     }
