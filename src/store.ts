@@ -139,6 +139,7 @@ export function isOnVolume(path: string, mountPoint: string): boolean {
 }
 
 let saveTimer: number | undefined;
+let immichReq = 0;
 let openReq = 0;
 
 export const useStore = create<State>((set, get) => ({
@@ -427,7 +428,9 @@ export const useStore = create<State>((set, get) => ({
 
   /** Load Immich settings and check the connection once. */
   loadImmich: async () => {
+    const req = ++immichReq;
     const view = await api.getImmichSettings();
+    if (req !== immichReq) return;
     const { hasKey, requiredPermission: _p, ...settings } = view;
     set({ immich: settings });
     if (!settings.enabled || !hasKey || !settings.url) {
@@ -436,10 +439,12 @@ export const useStore = create<State>((set, get) => ({
     }
     set({ immichStatus: { state: "testing" } });
     const r = await api.testImmich(settings, null);
+    if (req !== immichReq) return;
     set({ immichStatus: r.ok ? { state: "ok", version: r.version } : { state: "error", error: r.error ?? "Unknown error" } });
   },
 
   setImmichStatus: (immichStatus) => {
+    if (get().immich?.enabled === false) return;
     // Keep the version from the last successful test.
     const prev = get().immichStatus;
     if (immichStatus.state === "ok" && prev.state === "ok") return;

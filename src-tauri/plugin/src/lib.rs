@@ -141,7 +141,7 @@ async fn scan_source(
     state.dedupe.start_verifier(&session);
     state.dedupe.start_immich_worker(&session);
     let dedupe = state.dedupe.clone();
-    scan::start_workers(&session, state.thumbs.clone(), Arc::new(move |s, idx| dedupe.evaluate_item(s, idx)));
+    scan::start_workers(&session, state.thumbs.clone(), Arc::new(move |s, idx| dedupe.evaluate_items(s, idx)));
     let items = (0..session.items.len() as u32).map(|i| session.view(i)).collect();
     let gen = session.gen;
     *state.session.lock() = Some(session);

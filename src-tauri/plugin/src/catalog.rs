@@ -31,6 +31,18 @@ pub struct DestRow {
     pub blake3: Option<String>,
 }
 
+pub(crate) struct MatchKey<'a> {
+    pub name: &'a str,
+    pub size: u64,
+    pub planned: Option<String>,
+}
+
+pub(crate) struct LocalMatches {
+    pub imported: Vec<(ImportedRow, Option<DestRow>)>,
+    pub same_name: Vec<DestRow>,
+    pub planned: Option<DestRow>,
+}
+
 pub struct NewImported<'a> {
     pub orig_name: &'a str,
     pub size: u64,
@@ -132,7 +144,10 @@ impl Catalog {
     // ---- imported -------------------------------------------------------
 
     pub fn imported_by_name_size(&self, name: &str, size: u64) -> Vec<ImportedRow> {
-        let conn = self.conn.lock();
+        Self::imported_by_name_size_on(&self.conn.lock(), name, size)
+    }
+
+    fn imported_by_name_size_on(conn: &Connection, name: &str, size: u64) -> Vec<ImportedRow> {
         let mut stmt = conn
             .prepare_cached(
                 "SELECT id, capture_ts, camera_serial, image_number, blake3, dest_path
@@ -218,7 +233,10 @@ impl Catalog {
     }
 
     pub fn dest_by_name_size(&self, root: &str, name: &str, size: u64) -> Vec<DestRow> {
-        let conn = self.conn.lock();
+        Self::dest_by_name_size_on(&self.conn.lock(), root, name, size)
+    }
+
+    fn dest_by_name_size_on(conn: &Connection, root: &str, name: &str, size: u64) -> Vec<DestRow> {
         let mut stmt = conn
             .prepare_cached(
                 "SELECT path, size, mtime, blake3 FROM dest_files WHERE root = ?1 AND name = ?2 AND size = ?3",
@@ -230,12 +248,30 @@ impl Catalog {
     }
 
     pub fn dest_by_path(&self, path: &str) -> Option<DestRow> {
-        self.conn
-            .lock()
-            .query_row("SELECT path, size, mtime, blake3 FROM dest_files WHERE path = ?1", [path], Self::dest_row)
-            .optional()
-            .ok()
-            .flatten()
+        Self::dest_by_path_on(&self.conn.lock(), path)
+    }
+
+    fn dest_by_path_on(conn: &Connection, path: &str) -> Option<DestRow> {
+        let mut stmt = conn.prepare_cached("SELECT path, size, mtime, blake3 FROM dest_files WHERE path = ?1").ok()?;
+        stmt.query_row([path], Self::dest_row).optional().ok().flatten()
+    }
+
+    /// Group indexed lookups under one short connection lease. Output stays
+    /// positional, including misses and repeated names on the card.
+    pub(crate) fn local_matches(&self, root: Option<&str>, keys: &[MatchKey<'_>]) -> Vec<LocalMatches> {
+        let conn = self.conn.lock();
+        keys.iter().map(|key| {
+            let same_name = root.map_or_else(Vec::new, |root| Self::dest_by_name_size_on(&conn, root, key.name, key.size));
+            let imported = Self::imported_by_name_size_on(&conn, key.name, key.size)
+                .into_iter()
+                .map(|row| {
+                    let dest = root.and_then(|_| Self::dest_by_path_on(&conn, &row.dest_path));
+                    (row, dest)
+                })
+                .collect();
+            let planned = key.planned.as_deref().and_then(|path| Self::dest_by_path_on(&conn, path));
+            LocalMatches { imported, same_name, planned }
+        }).collect()
     }
 
     pub fn dest_by_hash(&self, root: &str, hash: &str) -> Option<DestRow> {

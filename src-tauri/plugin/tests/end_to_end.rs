@@ -19,7 +19,7 @@ fn scan(dir: &Path, deduper: &Arc<Deduper>, thumbs: &Arc<ThumbCache>) -> Arc<Ses
     println!("walk+pair: {} items in {:?}", s.items.len(), t.elapsed());
     deduper.start_verifier(&s);
     let d = deduper.clone();
-    scan::start_workers(&s, thumbs.clone(), Arc::new(move |s, i| d.evaluate_item(s, i)));
+    scan::start_workers(&s, thumbs.clone(), Arc::new(move |s, i| d.evaluate_items(s, i)));
     for _ in 0..3000 {
         let v: Vec<_> = (0..s.items.len() as u32).map(|i| s.view(i)).collect();
         if v.iter().all(|x| !matches!(x.status, FileStatus::Pending | FileStatus::Checking)) {

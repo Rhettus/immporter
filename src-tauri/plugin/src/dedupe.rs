@@ -16,7 +16,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use parking_lot::RwLock;
 
-use crate::catalog::{Catalog, DestRow, NewImported};
+use crate::catalog::{Catalog, DestRow, LocalMatches, MatchKey, NewImported};
 use crate::immich::{self, ImmichSettings};
 use crate::metadata::{self, PhotoMeta};
 use crate::readonly;
@@ -71,6 +71,10 @@ pub fn file_mtime(md: &std::fs::Metadata) -> i64 {
 
 /// Hash of a destination file, using the cached value when size/mtime match.
 pub fn dest_hash(catalog: &Catalog, row: &DestRow) -> Option<String> {
+    dest_hash_with_filter(catalog, row, || true)
+}
+
+fn dest_hash_with_filter(catalog: &Catalog, row: &DestRow, should_hash: impl FnOnce() -> bool) -> Option<String> {
     let md = std::fs::metadata(&row.path).ok()?;
     if md.len() != row.size {
         return None;
@@ -79,10 +83,23 @@ pub fn dest_hash(catalog: &Catalog, row: &DestRow) -> Option<String> {
     if let (Some(h), true) = (&row.blake3, mtime == row.mtime) {
         return Some(h.clone());
     }
+    if !should_hash() {
+        return None;
+    }
     let (h, _) = readonly::hash_file(Path::new(&row.path), false).ok()?;
     let h = h.to_hex().to_string();
     catalog.dest_set_hash(&row.path, md.len(), mtime, &h);
     Some(h)
+}
+
+fn dest_exif_matches(f: &SourceFile, meta: &PhotoMeta, row: &DestRow) -> bool {
+    if meta.capture.is_none() {
+        return true;
+    }
+    let other = readonly::read_prefix(Path::new(&row.path), 512 * 1024)
+        .map(|b| metadata::read_meta(&b, f.kind))
+        .unwrap_or_default();
+    other.capture.is_none() || meta.same_shot(&other)
 }
 
 impl Deduper {
@@ -107,27 +124,56 @@ impl Deduper {
         }
     }
 
-    /// Stages 1 and 2 for every file of an item; queues stage 3 jobs.
-    pub fn evaluate_item(&self, s: &Arc<Session>, idx: usize) {
-        let cfg = self.cfg.read().clone();
-        let item = &s.items[idx];
-        let date = s.item_date(idx as u32);
-        let (eval_gen, metas) = {
+    /// Look up a group of ready items, then queue exact verification as needed.
+    pub fn evaluate_items(&self, s: &Arc<Session>, indices: &[usize]) {
+        let ready: Vec<_> = indices.iter().filter_map(|&idx| {
             let mut st = s.state[idx].lock();
             if !st.meta_done {
-                return;
+                return None;
             }
             st.eval_gen += 1;
-            let metas: Vec<PhotoMeta> = st.files.iter().map(|f| f.meta.clone().unwrap_or_default()).collect();
-            (st.eval_gen, metas)
-        };
-        let all_cands: Vec<Vec<Candidate>> = item
-            .files
-            .iter()
-            .zip(&metas)
-            .map(|(f, meta)| self.candidates(&cfg, f, meta, &metas[0], &item.files[0].stem, date))
-            .collect();
+            let metas: Vec<_> = st.files.iter().map(|f| f.meta.clone().unwrap_or_default()).collect();
+            Some((idx, st.eval_gen, metas))
+        }).collect();
+        if ready.is_empty() {
+            return;
+        }
 
+        let cfg = self.cfg.read().clone();
+        let root = cfg.dest_root.as_deref().filter(|_| cfg.dest_ready);
+        let mut keys = Vec::new();
+        for (idx, _, metas) in &ready {
+            let item = &s.items[*idx];
+            let plan = root.zip(s.item_date(*idx as u32)).map(|(root, date)| (root, template::Ctx {
+                date,
+                make: metas[0].make.as_deref(),
+                model: metas[0].model.as_deref(),
+                original: &item.files[0].stem,
+                seq: 1,
+            }));
+            keys.extend(item.files.iter().map(|file| MatchKey {
+                name: &file.name,
+                size: file.size,
+                planned: plan.as_ref().map(|(root, ctx)| {
+                    Path::new(root).join(template::plan(&cfg.folder_tpl, &cfg.name_tpl, ctx, &file.ext))
+                        .to_string_lossy().into_owned()
+                }),
+            }));
+        }
+        let mut matches = keys.chunks(crate::scan::MATCH_BATCH)
+            .flat_map(|chunk| self.catalog.local_matches(root, chunk));
+        for (idx, eval_gen, metas) in ready {
+            if s.is_cancelled() {
+                return;
+            }
+            let all_cands = s.items[idx].files.iter().zip(&metas).zip(&mut matches)
+                .map(|((file, meta), rows)| Self::candidates(file, meta, rows))
+                .collect();
+            self.publish_candidates(s, idx, eval_gen, all_cands);
+        }
+    }
+
+    fn publish_candidates(&self, s: &Arc<Session>, idx: usize, eval_gen: u64, all_cands: Vec<Vec<Candidate>>) {
         let mut jobs = Vec::new();
         let mut immich_jobs = Vec::new();
         let new_status = self.new_status(s);
@@ -160,77 +206,50 @@ impl Deduper {
         s.mark_dirty(idx as u32);
     }
 
-    fn candidates(
-        &self,
-        cfg: &DedupeCfg,
-        f: &SourceFile,
-        meta: &PhotoMeta,
-        primary_meta: &PhotoMeta,
-        primary_stem: &str,
-        date: Option<chrono::NaiveDateTime>,
-    ) -> Vec<Candidate> {
-        // Files without a capture date can't be compared by EXIF; the hash decides.
-        let exif_ok = |other: &PhotoMeta| meta.capture.is_none() || other.capture.is_none() || meta.same_shot(other);
+    fn candidates(f: &SourceFile, meta: &PhotoMeta, matches: LocalMatches) -> Vec<Candidate> {
         let mut cands = Vec::new();
-
-        for row in self.catalog.imported_by_name_size(&f.name, f.size) {
+        let mut rows = matches.same_name;
+        for (row, dest) in matches.imported {
             let other = PhotoMeta {
                 capture: row.capture,
-                serial: row.serial.clone(),
+                serial: row.serial,
                 image_number: row.image_number,
                 ..Default::default()
             };
-            if exif_ok(&other) {
+            if meta.capture.is_none() || other.capture.is_none() || meta.same_shot(&other) {
                 cands.push(Candidate::Catalog { hash: row.blake3, dest_path: row.dest_path });
-            }
-        }
-
-        let (Some(root), true) = (&cfg.dest_root, cfg.dest_ready) else { return cands };
-        let mut rows = self.catalog.dest_by_name_size(root, &f.name, f.size);
-        // Copies this app made under another name (e.g. `_1` after a clash with an edited file).
-        for c in &cands {
-            if let Candidate::Catalog { dest_path, .. } = c {
-                if let Some(r) = self.catalog.dest_by_path(dest_path).filter(|r| r.size == f.size) {
-                    if !rows.iter().any(|x| x.path == r.path) {
-                        rows.push(r);
-                    }
+                if let Some(dest) = dest.filter(|r| r.size == f.size && !rows.iter().any(|x| x.path == r.path)) {
+                    rows.push(dest);
                 }
             }
         }
-        if let Some(date) = date {
-            let ctx = template::Ctx {
-                date,
-                make: primary_meta.make.as_deref(),
-                model: primary_meta.model.as_deref(),
-                original: primary_stem,
-                seq: 1,
-            };
-            let planned = Path::new(root).join(template::plan(&cfg.folder_tpl, &cfg.name_tpl, &ctx, &f.ext));
-            if let Some(r) = self.catalog.dest_by_path(&planned.to_string_lossy()) {
-                if r.size == f.size && !rows.iter().any(|x| x.path == r.path) {
-                    rows.push(r);
-                }
-            }
+        if let Some(r) = matches.planned.filter(|r| r.size == f.size && !rows.iter().any(|x| x.path == r.path)) {
+            rows.push(r);
         }
-        for r in rows {
-            // Stage 2 on the destination side: its EXIF (local disk, small read).
-            let other = readonly::read_prefix(Path::new(&r.path), 512 * 1024)
-                .map(|b| metadata::read_meta(&b, f.kind))
-                .unwrap_or_default();
-            if exif_ok(&other) {
-                cands.push(Candidate::Dest(r));
+        for row in rows {
+            let known_copy = row.blake3.as_ref().is_some_and(|cached| cands.iter().any(|candidate| {
+                matches!(candidate, Candidate::Catalog { hash, dest_path } if hash == cached && dest_path == &row.path)
+            }));
+            if known_copy || dest_exif_matches(f, meta, &row) {
+                cands.push(Candidate::Dest(row));
             }
         }
         cands
     }
 
     pub fn evaluate_all(&self, s: &Arc<Session>) {
+        let mut batch = Vec::with_capacity(crate::scan::MATCH_BATCH);
         for idx in 0..s.items.len() {
             if s.is_cancelled() {
                 return;
             }
-            self.evaluate_item(s, idx);
+            batch.push(idx);
+            if batch.len() == crate::scan::MATCH_BATCH {
+                self.evaluate_items(s, &batch);
+                batch.clear();
+            }
         }
+        self.evaluate_items(s, &batch);
     }
 
     /// Stage 3. Runs on one thread so card reads stay sequential.
@@ -256,28 +275,50 @@ impl Deduper {
             return;
         }
         let f = &s.items[job.item].files[job.file];
-        let cached = s.state[job.item].lock().files[job.file].hash.clone();
+        let (cached, meta) = {
+            let st = s.state[job.item].lock();
+            let fs = &st.files[job.file];
+            (fs.hash.clone(), fs.meta.clone().unwrap_or_default())
+        };
         let src_hash = match cached {
             Some(h) => h,
-            None => match readonly::hash_file_both(&f.path, false) {
-                Ok((h, sha1, n)) if n == f.size => {
-                    let mut st = s.state[job.item].lock();
-                    st.files[job.file].hash = Some(h.clone());
-                    st.files[job.file].sha1 = Some(sha1);
-                    h
+            None => {
+                let check_immich = self.immich.read().is_some();
+                let hash = if check_immich {
+                    readonly::hash_file_both(&f.path, false).map(|(h, sha1, n)| (h, Some(sha1), n))
+                } else {
+                    readonly::hash_file(&f.path, false).map(|(h, n)| (h.to_hex().to_string(), None, n))
+                };
+                match hash {
+                    Ok((h, sha1, n)) if n == f.size => {
+                        let mut st = s.state[job.item].lock();
+                        st.files[job.file].hash = Some(h.clone());
+                        if sha1.is_some() {
+                            st.files[job.file].sha1 = sha1;
+                        }
+                        h
+                    }
+                    // Unreadable source: treat as new; the import will report the error.
+                    _ => {
+                        self.set(s, &job, FileStatus::New, None);
+                        return;
+                    }
                 }
-                // Unreadable source: treat as new; the import will report the error.
-                _ => {
-                    self.set(s, &job, FileStatus::New, None);
-                    return;
-                }
-            },
+            }
         };
         let mut result = (FileStatus::New, None);
         for c in &job.cands {
             match c {
                 Candidate::Dest(row) => {
-                    if dest_hash(&self.catalog, row).as_deref() == Some(src_hash.as_str()) {
+                    // A current hash settles the comparison without opening the library file.
+                    // On a cache miss, cheap EXIF rejection can avoid hashing a different shot.
+                    let hash = dest_hash_with_filter(&self.catalog, row, || {
+                        !job.cands.iter().any(|candidate| {
+                            matches!(candidate, Candidate::Catalog { hash, dest_path }
+                                if Some(hash) == row.blake3.as_ref() && dest_path == &row.path)
+                        }) || dest_exif_matches(f, &meta, row)
+                    });
+                    if hash.as_deref() == Some(src_hash.as_str()) {
                         result = (FileStatus::InDestination, Some(row.path.clone()));
                         break;
                     }
@@ -294,9 +335,11 @@ impl Deduper {
                 }
             }
         }
-        if result.0 == FileStatus::InDestination {
-            // Remember it so future scans hit the catalog at stage 1/2.
-            let meta = s.state[job.item].lock().files[job.file].meta.clone().unwrap_or_default();
+        if result.0 == FileStatus::InDestination && !job.cands.iter().any(|candidate| {
+            matches!(candidate, Candidate::Catalog { hash, dest_path }
+                if hash == &src_hash && result.1.as_deref() == Some(dest_path.as_str()))
+        }) {
+            // Remember matches that are new to the import history.
             let _ = self.catalog.record_imported(&NewImported {
                 orig_name: &f.name,
                 size: f.size,
@@ -410,7 +453,17 @@ impl Deduper {
         names.sort();
         names.dedup();
 
-        let assets = match ctx.client.search_names(&names) {
+        // Settings can change while preparing a batch. Drop stale work before
+        // contacting the server or after a request that was already in flight.
+        let current = || self.immich.read().as_ref().is_some_and(|active| Arc::ptr_eq(active, &ctx));
+        if !current() || s.is_cancelled() {
+            return;
+        }
+        let response = ctx.client.search_names(&names);
+        if !current() || s.is_cancelled() {
+            return;
+        }
+        let assets = match response {
             Ok(a) => {
                 s.emit("immich-status", serde_json::json!({ "state": "ok" }));
                 a
@@ -425,6 +478,9 @@ impl Deduper {
         };
 
         for ((j, rel), history) in jobs.iter().zip(planned).zip(histories) {
+            if !current() || s.is_cancelled() {
+                return;
+            }
             let f = &s.items[j.item].files[j.file];
             let capture = s.state[j.item].lock().files[j.file].meta.as_ref().and_then(|m| m.capture);
             let planned_name = rel.as_deref().and_then(|r| r.rsplit('/').next()).filter(|_| !name_unpredictable);
@@ -559,12 +615,56 @@ mod tests {
         deduper.start_verifier(&session);
         let thumbs = Arc::new(ThumbCache::new(d.path().join("thumbs")).unwrap());
         let dd = deduper.clone();
-        scan::start_workers(&session, thumbs, Arc::new(move |s, i| dd.evaluate_item(s, i)));
+        scan::start_workers(&session, thumbs, Arc::new(move |s, i| dd.evaluate_items(s, i)));
         assert_eq!(settle(&session), vec![FileStatus::InDestination, FileStatus::New, FileStatus::New]);
+        let matched = session.state[0].lock();
+        assert!(matched.files[0].hash.is_some());
+        assert!(matched.files[0].sha1.is_none());
+        drop(matched);
         session.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
 
         // The match was written back to the catalog for next time.
         assert_eq!(catalog.imported_by_name_size("P1.ORF", 10).len(), 1);
+    }
+
+    #[test]
+    fn scan_settles_short_and_partial_batches() {
+        for count in [20, crate::scan::MATCH_BATCH * 2 + 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let card = dir.path().join("card");
+            let lib = dir.path().join("library");
+            std::fs::create_dir_all(&card).unwrap();
+            std::fs::create_dir_all(&lib).unwrap();
+            for i in 0..count {
+                std::fs::write(card.join(format!("IMG_{i:04}.JPG")), b"test").unwrap();
+            }
+            let last = format!("IMG_{:04}.JPG", count - 1);
+            std::fs::write(lib.join(last), b"test").unwrap();
+
+            let root = lib.to_string_lossy().into_owned();
+            let catalog = Arc::new(Catalog::open_in_memory().unwrap());
+            crate::dest_index::walk(&catalog, &root, &AtomicBool::new(false), |_| {}).unwrap();
+            let deduper = Arc::new(Deduper::new(catalog, DedupeCfg {
+                dest_root: Some(root),
+                dest_ready: true,
+                ..Default::default()
+            }));
+            let session = Session::new(
+                "card".into(),
+                card.clone(),
+                scan::pair(scan::walk(&card, "card")),
+                Arc::new(|_, _| {}),
+            );
+            let thumbs = Arc::new(ThumbCache::new(dir.path().join("thumbs")).unwrap());
+            deduper.start_verifier(&session);
+            scan::start_workers(&session, thumbs, Arc::new(move |s, ids| deduper.evaluate_items(s, ids)));
+
+            let statuses = settle(&session);
+            assert_eq!(statuses.len(), count);
+            assert!(statuses[..count - 1].iter().all(|s| *s == FileStatus::New));
+            assert_eq!(statuses[count - 1], FileStatus::InDestination);
+            session.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// A copy imported under a suffixed name (because an edited file held the
@@ -598,7 +698,7 @@ mod tests {
         let session = Session::new("card".into(), src_root.clone(), scan::pair(scan::walk(&src_root, "card")), Arc::new(|_, _| {}));
         deduper.start_verifier(&session);
         let dd = deduper.clone();
-        scan::start_workers(&session, Arc::new(ThumbCache::new(d.path().join("t")).unwrap()), Arc::new(move |s, i| dd.evaluate_item(s, i)));
+        scan::start_workers(&session, Arc::new(ThumbCache::new(d.path().join("t")).unwrap()), Arc::new(move |s, i| dd.evaluate_items(s, i)));
         assert_eq!(settle(&session), vec![FileStatus::InDestination]);
         session.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -619,7 +719,7 @@ mod tests {
         deduper.start_verifier(&session);
         deduper.start_immich_worker(&session);
         let dd = deduper.clone();
-        scan::start_workers(&session, Arc::new(ThumbCache::new(d.join("t")).unwrap()), Arc::new(move |s, i| dd.evaluate_item(s, i)));
+        scan::start_workers(&session, Arc::new(ThumbCache::new(d.join("t")).unwrap()), Arc::new(move |s, i| dd.evaluate_items(s, i)));
         (session, deduper)
     }
 
@@ -796,7 +896,7 @@ mod tests {
         let session = Session::new("card".into(), src_root.clone(), scan::pair(scan::walk(&src_root, "card")), Arc::new(|_, _| {}));
         deduper.start_verifier(&session);
         let dd = deduper.clone();
-        scan::start_workers(&session, Arc::new(ThumbCache::new(d.path().join("t")).unwrap()), Arc::new(move |s, i| dd.evaluate_item(s, i)));
+        scan::start_workers(&session, Arc::new(ThumbCache::new(d.path().join("t")).unwrap()), Arc::new(move |s, i| dd.evaluate_items(s, i)));
         let mut statuses = Vec::new();
         for _ in 0..200 {
             statuses = (0..2).map(|i| session.view(i).status).collect::<Vec<_>>();

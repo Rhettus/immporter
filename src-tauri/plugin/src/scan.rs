@@ -2,10 +2,11 @@
 //! background metadata + preview extraction prioritised by what is on screen.
 
 use std::collections::BTreeMap;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::NaiveDateTime;
 use parking_lot::Mutex;
@@ -20,6 +21,9 @@ use crate::readonly;
 pub type EmitFn = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
 const META_WORKERS: usize = 4;
+pub(crate) const MATCH_BATCH: usize = 128;
+const MATCH_BATCH_WINDOW: Duration = Duration::from_millis(4);
+const IMMEDIATE_MATCH_LIMIT: usize = 20;
 const SIDECAR_PREFIX: usize = 256 * 1024;
 
 #[derive(Debug, Clone)]
@@ -599,25 +603,34 @@ fn process_item(s: &Session, cache: &ThumbCache, idx: usize) {
             metas.push(meta);
             continue;
         }
-        let prefix_len = if is_primary { preview::PREFIX_SMALL } else { SIDECAR_PREFIX };
-        let buf = match readonly::read_prefix(&f.path, prefix_len) {
-            Ok(b) => b,
-            Err(_) => {
-                metas.push(PhotoMeta::default());
-                thumb_failed |= is_primary;
-                continue;
-            }
-        };
-        let meta = cached_meta.unwrap_or_else(|| metadata::read_meta(&buf, f.kind));
-        let _ = cache.put_meta(&f.key, &meta);
         if is_primary {
-            // Embedded previews (and plain JPEG pixels) are stored un-rotated.
-            match extract_preview(f, buf).and_then(|jpeg| preview::make_thumb(&jpeg, meta.orientation).ok()) {
-                Some(t) if cache.put(&f.key, &t).is_ok() => thumb = Some(f.key.clone()),
-                _ => thumb_failed = true,
+            let had_meta = cached_meta.is_some();
+            match photo_preview(f, cached_meta) {
+                Ok((meta, jpeg)) => {
+                    if !had_meta {
+                        let _ = cache.put_meta(&f.key, &meta);
+                    }
+                    match jpeg.and_then(|jpeg| preview::make_thumb(&jpeg, meta.orientation).ok()) {
+                        Some(t) if cache.put(&f.key, &t).is_ok() => thumb = Some(f.key.clone()),
+                        _ => thumb_failed = true,
+                    }
+                    metas.push(meta);
+                }
+                Err(_) => {
+                    metas.push(PhotoMeta::default());
+                    thumb_failed = true;
+                }
+            }
+        } else {
+            match readonly::read_prefix(&f.path, SIDECAR_PREFIX) {
+                Ok(buf) => {
+                    let meta = metadata::read_meta(&buf, f.kind);
+                    let _ = cache.put_meta(&f.key, &meta);
+                    metas.push(meta);
+                }
+                Err(_) => metas.push(PhotoMeta::default()),
             }
         }
-        metas.push(meta);
     }
     let mut st = s.state[idx].lock();
     for (fs, m) in st.files.iter_mut().zip(metas) {
@@ -628,34 +641,50 @@ fn process_item(s: &Session, cache: &ThumbCache, idx: usize) {
     st.meta_done = true;
 }
 
-/// Return the JPEG bytes to build a thumbnail from.
-fn extract_preview(f: &SourceFile, prefix: Vec<u8>) -> Option<Vec<u8>> {
+/// Start with the file's header and extend the same read when necessary.
+fn photo_preview(f: &SourceFile, cached_meta: Option<PhotoMeta>) -> io::Result<(PhotoMeta, Option<Vec<u8>>)> {
+    const FIRST_PREFIX: u64 = 512 * 1024;
+
     let is_jpeg = f.kind == Kind::Jpeg;
     let good = |h: &preview::JpegHit| h.width.max(h.height) as u32 >= preview::THUMB_MAX;
-    let scan = preview::find_thumb_jpeg(&prefix, is_jpeg);
-    if let Some(h) = scan.best.as_ref().filter(|h| good(h)) {
-        return Some(prefix[h.start..h.end].to_vec());
-    }
-    let mut fallback = scan.best.map(|h| prefix[h.start..h.end].to_vec());
-    if scan.truncated && (prefix.len() as u64) < f.size {
-        if let Ok(big) = readonly::read_prefix(&f.path, preview::PREFIX_LARGE) {
-            let scan = preview::find_thumb_jpeg(&big, is_jpeg);
-            if let Some(h) = scan.best {
-                if good(&h) {
-                    return Some(big[h.start..h.end].to_vec());
-                }
-                fallback = Some(big[h.start..h.end].to_vec());
-            }
+    let mut file = readonly::open_read(&f.path, false)?;
+    let first_limit = f.size.min(FIRST_PREFIX);
+    let mut buf = Vec::with_capacity(first_limit as usize);
+    extend_prefix(&mut file, &mut buf, first_limit)?;
+    let mut scan = preview::find_thumb_jpeg(&buf, is_jpeg);
+    let mut meta = cached_meta;
+    if meta.is_none() && scan.best.as_ref().is_some_and(good) {
+        let header_meta = metadata::read_meta(&buf, f.kind);
+        if header_meta.capture.is_some()
+            && header_meta.orientation.is_some()
+            && (f.kind != Kind::Raw || (header_meta.make.is_some() && header_meta.model.is_some() && header_meta.serial.is_some()))
+        {
+            meta = Some(header_meta);
         }
     }
-    if is_jpeg {
-        // Camera JPEGs usually only embed a 160px thumbnail: use the image itself.
-        if (prefix.len() as u64) >= f.size {
-            return Some(prefix);
-        }
-        return readonly::read_prefix(&f.path, f.size as usize).ok();
+    if (buf.len() as u64) < f.size && (!scan.best.as_ref().is_some_and(good) || meta.is_none()) {
+        extend_prefix(&mut file, &mut buf, f.size.min(preview::PREFIX_SMALL as u64))?;
+        scan = preview::find_thumb_jpeg(&buf, is_jpeg);
     }
-    fallback
+    let meta = meta.unwrap_or_else(|| metadata::read_meta(&buf, f.kind));
+    if !scan.best.as_ref().is_some_and(good) && scan.truncated && (buf.len() as u64) < f.size {
+        if extend_prefix(&mut file, &mut buf, f.size.min(preview::PREFIX_LARGE as u64)).is_ok() {
+            scan = preview::find_thumb_jpeg(&buf, is_jpeg);
+        }
+    }
+    let jpeg = match scan.best {
+        Some(h) if good(&h) || !is_jpeg => Some(buf[h.start..h.end].to_vec()),
+        // Camera JPEGs often only embed a tiny thumbnail. Decode the original
+        // when a card-sized preview is unavailable.
+        _ if is_jpeg => extend_prefix(&mut file, &mut buf, f.size).ok().map(|_| buf),
+        _ => None,
+    };
+    Ok((meta, jpeg))
+}
+
+fn extend_prefix(file: &mut impl Read, buf: &mut Vec<u8>, limit: u64) -> io::Result<()> {
+    file.take(limit.saturating_sub(buf.len() as u64)).read_to_end(buf)?;
+    Ok(())
 }
 
 /// Make sure every file of an item has metadata (without building previews).
@@ -678,8 +707,8 @@ pub fn ensure_meta(s: &Session, idx: usize) {
 }
 
 /// Spawn the metadata/preview workers and the UI flusher for a session.
-/// `on_meta` runs after each item's metadata is loaded (dedupe evaluation).
-pub fn start_workers(s: &Arc<Session>, cache: Arc<ThumbCache>, on_meta: Arc<dyn Fn(&Arc<Session>, usize) + Send + Sync>) {
+/// `on_meta` runs on small groups of ready items for dedupe evaluation.
+pub fn start_workers(s: &Arc<Session>, cache: Arc<ThumbCache>, on_meta: Arc<dyn Fn(&Arc<Session>, &[usize]) + Send + Sync>) {
     let remaining = Arc::new(AtomicU64::new(s.items.len() as u64));
     for _ in 0..META_WORKERS {
         let s = s.clone();
@@ -687,14 +716,23 @@ pub fn start_workers(s: &Arc<Session>, cache: Arc<ThumbCache>, on_meta: Arc<dyn 
         let on_meta = on_meta.clone();
         let remaining = remaining.clone();
         std::thread::spawn(move || {
+            let mut ready = Vec::with_capacity(MATCH_BATCH);
+            let immediate = s.items.len() <= IMMEDIATE_MATCH_LIMIT;
+            let mut first = true;
+            let mut started = Instant::now();
             while !s.is_cancelled() {
                 let Some(idx) = s.claim() else { break };
                 process_item(&s, &cache, idx);
-                on_meta(&s, idx);
                 s.mark_dirty(idx as u32);
-                if remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
-                    s.emit("metadata-done", serde_json::json!({ "gen": s.gen }));
+                ready.push(idx);
+                if immediate || first || ready.len() == MATCH_BATCH || started.elapsed() >= MATCH_BATCH_WINDOW {
+                    publish_ready(&s, &on_meta, &remaining, &mut ready);
+                    first = false;
+                    started = Instant::now();
                 }
+            }
+            if !s.is_cancelled() {
+                publish_ready(&s, &on_meta, &remaining, &mut ready);
             }
         });
     }
@@ -705,6 +743,22 @@ pub fn start_workers(s: &Arc<Session>, cache: Arc<ThumbCache>, on_meta: Arc<dyn 
             s.flush();
         }
     });
+}
+
+fn publish_ready(
+    s: &Arc<Session>,
+    on_meta: &Arc<dyn Fn(&Arc<Session>, &[usize]) + Send + Sync>,
+    remaining: &AtomicU64,
+    ready: &mut Vec<usize>,
+) {
+    if ready.is_empty() {
+        return;
+    }
+    on_meta(s, ready);
+    if remaining.fetch_sub(ready.len() as u64, Ordering::SeqCst) == ready.len() as u64 {
+        s.emit("metadata-done", serde_json::json!({ "gen": s.gen }));
+    }
+    ready.clear();
 }
 
 #[cfg(test)]
@@ -767,6 +821,30 @@ mod tests {
             kind,
             key: String::new(),
         }
+    }
+
+    #[test]
+    fn photo_preview_reads_past_initial_prefix_and_decodes_plain_jpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = image::RgbImage::new(640, 480);
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&image).unwrap();
+
+        let path = dir.path().join("preview.orf");
+        let mut raw = vec![0; 600 * 1024];
+        raw.extend_from_slice(&jpeg);
+        std::fs::write(&path, &raw).unwrap();
+        let mut file = sf(path.to_str().unwrap(), Kind::Raw);
+        file.size = raw.len() as u64;
+        let (_, extracted) = photo_preview(&file, Some(PhotoMeta::default())).unwrap();
+        assert_eq!(extracted.as_deref(), Some(jpeg.as_slice()));
+
+        let path = dir.path().join("original.jpg");
+        std::fs::write(&path, &jpeg).unwrap();
+        let mut file = sf(path.to_str().unwrap(), Kind::Jpeg);
+        file.size = jpeg.len() as u64;
+        let (_, extracted) = photo_preview(&file, None).unwrap();
+        assert_eq!(extracted.as_deref(), Some(jpeg.as_slice()));
     }
 
     #[test]
