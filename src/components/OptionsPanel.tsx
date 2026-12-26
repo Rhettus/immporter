@@ -182,6 +182,15 @@ export default function OptionsPanel() {
           </div>
         </div>
 
+        <Section title={labels.precullSection}>
+          <Toggle
+            label={labels.importOnlyMarked}
+            hint={labels.importOnlyMarkedHint}
+            checked={settings.importOnlyMarked}
+            onChange={(v) => update({ importOnlyMarked: v })}
+          />
+        </Section>
+
         <Section title="Duplicates">
           <Toggle
             label="Import duplicates"

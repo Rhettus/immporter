@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-set-precull-marks"
+description = "Enables the set_precull_marks command without any pre-configured scope."
+commands.allow = ["set_precull_marks"]
+
+[[permission]]
+identifier = "deny-set-precull-marks"
+description = "Denies the set_precull_marks command without any pre-configured scope."
+commands.deny = ["set_precull_marks"]

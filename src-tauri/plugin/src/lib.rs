@@ -78,11 +78,16 @@ struct ScanResult {
     items: Vec<ItemView>,
 }
 
-/// Debug builds only: open a source on launch (`SDI_AUTOLOAD_SOURCE=/Volumes/CARD`),
-/// so the grid can be exercised without clicking.
+fn allow_autoload() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("TAURI_WEBVIEW_AUTOMATION").is_some()
+}
+
+/// Debug builds or WebDriver automation (`TAURI_WEBVIEW_AUTOMATION`): open a
+/// source on launch (`SDI_AUTOLOAD_SOURCE=/Volumes/CARD`), so the grid can be
+/// exercised without clicking a native file dialog.
 #[tauri::command]
 fn dev_autoload_source() -> Option<String> {
-    if cfg!(debug_assertions) {
+    if allow_autoload() {
         std::env::var("SDI_AUTOLOAD_SOURCE").ok()
     } else {
         None
@@ -152,6 +157,12 @@ async fn scan_source(
             let _ = emitter.emit(ev, payload);
         }),
     );
+    let keys: Vec<String> = session.items.iter().filter_map(|it| it.files.first().map(|f| f.key.clone())).collect();
+    let catalog = state.catalog.clone();
+    let saved_marks = tauri::async_runtime::spawn_blocking(move || catalog.load_precull_marks(&keys))
+        .await
+        .map_err(|e| e.to_string())?;
+    session.apply_precull_marks(&saved_marks);
     state.dedupe.start_verifier(&session);
     state.dedupe.start_immich_worker(&session);
     let dedupe = state.dedupe.clone();
@@ -174,6 +185,61 @@ fn set_visible(state: State<'_, AppState>, gen: u64, start: usize, end: usize) {
     if let Some(s) = state.current().filter(|s| s.gen == gen) {
         s.set_visible(start, end);
     }
+}
+
+#[tauri::command]
+async fn set_precull_marks(
+    state: State<'_, AppState>,
+    gen: u64,
+    ids: Vec<u32>,
+    flag: Option<String>,
+    rating: Option<u8>,
+) -> Result<(), String> {
+    let session = state.current().filter(|s| s.gen == gen).ok_or("Source changed")?;
+    let flag_update: Option<Option<catalog::CullFlag>> = match flag.as_deref() {
+        None => None,
+        Some("pick") => Some(Some(catalog::CullFlag::Pick)),
+        Some("reject") => Some(Some(catalog::CullFlag::Reject)),
+        Some("clear") | Some("") => Some(None),
+        Some(other) => return Err(format!("Unknown pre-cull flag: {other}")),
+    };
+    let rating_update = rating.map(|r| r.min(5));
+
+    let mut to_persist: Vec<(String, catalog::CullMark)> = Vec::with_capacity(ids.len());
+    let mut updated_views: Vec<ItemView> = Vec::with_capacity(ids.len());
+    for id in ids {
+        let idx = id as usize;
+        let Some(item) = session.items.get(idx) else { continue };
+        let mark = {
+            let mut st = session.state[idx].lock();
+            if let Some(f) = flag_update {
+                st.flag = f;
+            }
+            if let Some(r) = rating_update {
+                st.rating = r;
+                // Assigning stars clears a reject flag, matching Immage's culling bar.
+                if r > 0 && st.flag == Some(catalog::CullFlag::Reject) {
+                    st.flag = None;
+                }
+            }
+            catalog::CullMark { flag: st.flag, rating: st.rating }
+        };
+        if let Some(primary) = item.files.first() {
+            to_persist.push((primary.key.clone(), mark));
+        }
+        updated_views.push(session.view(id));
+    }
+    if !updated_views.is_empty() {
+        session.emit("items-updated", serde_json::json!({ "gen": gen, "items": updated_views }));
+    }
+    if !to_persist.is_empty() {
+        let catalog = state.catalog.clone();
+        tauri::async_runtime::spawn_blocking(move || catalog.set_precull_marks(&to_persist))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -715,6 +781,18 @@ pub fn init(config: Config) -> TauriPlugin<Wry> {
                 responder.respond(b.body(r.body).unwrap());
             });
         })
+        .register_asynchronous_uri_scheme_protocol("preview", |ctx, request, responder| {
+            let path = request.uri().path().to_string();
+            let session = ctx.app_handle().state::<AppState>().current();
+            std::thread::spawn(move || {
+                let r = preview::serve_full(session.as_deref(), &path);
+                let mut b = tauri::http::Response::builder().status(r.status);
+                for (k, v) in r.headers {
+                    b = b.header(k, v);
+                }
+                responder.respond(b.body(r.body).unwrap());
+            });
+        })
         .setup(move |app, _api| {
             let (mut data, mut cache) = (app.path().app_data_dir()?, app.path().app_cache_dir()?);
             if let Some(sub) = &config.data_subdir {
@@ -741,9 +819,13 @@ pub fn init(config: Config) -> TauriPlugin<Wry> {
                     let _ = catalog.set_setting(&done, "1");
                 }
             }
-            // debug builds only: open a source and a destination on launch
-            let dev = |var: &str| if cfg!(debug_assertions) { std::env::var(var).ok().map(PathBuf::from) } else { None };
-            let grants = Grants::load(&catalog, dev("SDI_AUTOLOAD_SOURCE"), dev("SDI_AUTOLOAD_DEST"));
+            // debug builds or WebDriver automation: open a source and grant a destination on launch
+            let dev = |var: &str| if allow_autoload() { std::env::var(var).ok().map(PathBuf::from) } else { None };
+            let dev_dest = dev("SDI_AUTOLOAD_DEST");
+            let mut grants = Grants::load(&catalog, dev("SDI_AUTOLOAD_SOURCE"), dev_dest.clone());
+            if let Some(d) = dev_dest {
+                let _ = grants.grant_dest(&catalog, &d);
+            }
             let immich_settings = load_immich_settings(&catalog);
             if immich_settings.enabled {
                 *dedupe.immich.write() = immich_ctx(&immich_settings, immich::keychain::get_for(&immich_settings, &immich_settings.url));
@@ -775,6 +857,7 @@ pub fn init(config: Config) -> TauriPlugin<Wry> {
             scan_source,
             close_source,
             set_visible,
+            set_precull_marks,
             get_settings,
             set_manual_imported,
             save_settings,

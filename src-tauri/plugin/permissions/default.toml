@@ -14,6 +14,7 @@ permissions = [
   "allow-scan-source",
   "allow-close-source",
   "allow-set-visible",
+  "allow-set-precull-marks",
   "allow-get-settings",
   "allow-set-manual-imported",
   "allow-save-settings",

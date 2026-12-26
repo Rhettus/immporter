@@ -13,7 +13,7 @@ import {
   Volume,
 } from "./api";
 
-export type Filter = "all" | "new" | "duplicates";
+export type Filter = "all" | "new" | "marked" | "rejected" | "duplicates";
 export type ItemOutcome = "imported" | "already_present" | "skipped" | "failed";
 
 interface State {
@@ -74,6 +74,7 @@ interface State {
   toggleHighlighted: (visibleIds: number[]) => void;
   selectAll: (ids: number[]) => void;
   selectNone: () => void;
+  setPrecullMarks: (ids: number[], patch: { flag?: "pick" | "reject" | "clear"; rating?: number }) => void;
   setFilter: (f: Filter) => void;
   updateSettings: (patch: Partial<Settings>) => void;
   loadSettings: () => Promise<void>;
@@ -90,8 +91,8 @@ interface State {
   markThumbFailed: (id: number) => void;
 }
 
-/** The settings that decide which duplicates may be imported. */
-export type ImportPolicy = Pick<Settings, "importDuplicates" | "importDeleted">;
+/** The settings that decide which photos are auto-selected for import. */
+export type ImportPolicy = Pick<Settings, "importDuplicates" | "importDeleted" | "importOnlyMarked">;
 
 /** May this status be imported at all under the policy? (in_destination never.) */
 function allowed(status: ItemView["status"], p: ImportPolicy): boolean {
@@ -109,10 +110,12 @@ function allowed(status: ItemView["status"], p: ImportPolicy): boolean {
   }
 }
 
-/** Selected by default: new photos, plus duplicates the policy allows. */
+/** Selected by default: new photos, plus duplicates the policy allows, excluding rejects (and unmarked when importOnlyMarked is on). */
 export function eligible(item: ItemView, p: ImportPolicy): boolean {
   // "checking"/"checking_immich" wait for the result.
   if (item.status === "checking" || item.status === "checking_immich") return false;
+  if (item.flag === "reject") return false;
+  if (p.importOnlyMarked && item.flag !== "pick" && item.rating === 0) return false;
   return allowed(item.status, p);
 }
 
@@ -345,6 +348,46 @@ export const useStore = create<State>((set, get) => ({
     set({ selected: new Set(), touched });
   },
 
+  setPrecullMarks: (ids, patch) => {
+    const s = get();
+    if (ids.length === 0 || s.importing) return;
+    const items = s.items.slice();
+    const selected = new Set(s.selected);
+    const touched = new Set(s.touched);
+    const validIds: number[] = [];
+    for (const id of ids) {
+      const it = items[id];
+      if (!it) continue;
+      validIds.push(id);
+      let nextFlag = it.flag;
+      let nextRating = it.rating;
+      if (patch.flag === "pick") nextFlag = "pick";
+      else if (patch.flag === "reject") nextFlag = "reject";
+      else if (patch.flag === "clear") nextFlag = null;
+      if (patch.rating !== undefined) {
+        nextRating = Math.max(0, Math.min(5, patch.rating));
+        if (nextRating > 0 && nextFlag === "reject") nextFlag = null;
+      }
+      const updated: ItemView = { ...it, flag: nextFlag, rating: nextRating };
+      items[id] = updated;
+      if (nextFlag === "reject") {
+        selected.delete(id);
+        touched.delete(id);
+      } else if (nextFlag === "pick" || nextRating > 0) {
+        if (selectable(updated, s.settings)) selected.add(id);
+        touched.delete(id);
+      } else if (s.settings.importOnlyMarked) {
+        selected.delete(id);
+        touched.delete(id);
+      }
+    }
+    if (validIds.length === 0) return;
+    set({ items, selected, touched });
+    api.setPrecullMarks(s.gen, validIds, patch).catch((err) => {
+      console.error("Failed to save pre-cull marks:", err);
+    });
+  },
+
   setFilter: (filter) => set({ filter }),
 
   updateSettings: (patch) => {
@@ -353,7 +396,8 @@ export const useStore = create<State>((set, get) => ({
     const changes: Partial<State> = { settings };
     const policyChanged =
       (patch.importDuplicates !== undefined && patch.importDuplicates !== s.settings.importDuplicates) ||
-      (patch.importDeleted !== undefined && patch.importDeleted !== s.settings.importDeleted);
+      (patch.importDeleted !== undefined && patch.importDeleted !== s.settings.importDeleted) ||
+      (patch.importOnlyMarked !== undefined && patch.importOnlyMarked !== s.settings.importOnlyMarked);
     if (policyChanged) {
       // Re-apply defaults to everything when the duplicate policy changes.
       changes.touched = new Set();

@@ -13,7 +13,7 @@ use std::time::Instant;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{Catalog, NewImported};
+use crate::catalog::{Catalog, CullFlag, CullMark, NewImported};
 use crate::dedupe::file_mtime;
 use crate::metadata::PhotoMeta;
 use crate::readonly::{self, HASH_BUF};
@@ -519,6 +519,46 @@ pub struct Summary {
     pub backup_failed_items: Vec<u32>,
 }
 
+/// Write a minimal XMP sidecar (`<dest>.xmp`) carrying pre-cull rating and/or Pick flag.
+/// Never overwrites an existing sidecar.
+pub fn write_precull_xmp(dest: &Path, mark: CullMark) -> io::Result<()> {
+    if mark.is_empty() {
+        return Ok(());
+    }
+    let mut xmp_os = dest.as_os_str().to_owned();
+    xmp_os.push(".xmp");
+    let xmp_path = PathBuf::from(xmp_os);
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(&xmp_path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let rating: i32 = match mark.flag {
+        Some(CullFlag::Reject) => -1,
+        _ => i32::from(mark.rating.min(5)),
+    };
+    let pick_block = if mark.flag == Some(CullFlag::Pick) {
+        "\n   <dc:subject>\n    <rdf:Bag>\n     <rdf:li>Pick</rdf:li>\n    </rdf:Bag>\n   </dc:subject>\n   <lr:hierarchicalSubject>\n    <rdf:Bag>\n     <rdf:li>Pick</rdf:li>\n    </rdf:Bag>\n   </lr:hierarchicalSubject>"
+    } else {
+        ""
+    };
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Immage\">\n\
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
+          <rdf:Description rdf:about=\"\"\n\
+            xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n\
+            xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n\
+            xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\"\n\
+            xmp:Rating=\"{rating}\">{pick_block}\n\
+          </rdf:Description>\n\
+         </rdf:RDF>\n\
+         </x:xmpmeta>\n"
+    );
+    file.write_all(xml.as_bytes())?;
+    file.sync_all()
+}
+
 /// Run an import for the selected items of a scan session.
 pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc<AtomicBool>) -> Summary {
     let root = PathBuf::from(&opts.dest_root);
@@ -544,6 +584,7 @@ pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc
         rel: PathBuf,
         known: Option<String>,
         meta: PhotoMeta,
+        mark: CullMark,
         skip: Option<String>,
     }
     let mut work = Vec::new();
@@ -552,11 +593,12 @@ pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc
         crate::scan::ensure_meta(&s, id as usize);
         let date = s.item_date(id);
         let st = s.state[id as usize].lock();
+        let mark = CullMark { flag: st.flag, rating: st.rating };
         let primary_meta = st.files[0].meta.clone().unwrap_or_default();
         let Some(date) = date else {
             for fi in 0..item.files.len() {
                 let skip = Some("No date available".to_string());
-                work.push(Planned { item: id, file: fi, rel: PathBuf::new(), known: None, meta: PhotoMeta::default(), skip });
+                work.push(Planned { item: id, file: fi, rel: PathBuf::new(), known: None, meta: PhotoMeta::default(), mark, skip });
             }
             continue;
         };
@@ -586,6 +628,7 @@ pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc
                 rel: template::plan(&opts.folder_tpl, &opts.name_tpl, &ctx, &f.ext),
                 known: fs.hash.clone(),
                 meta: fs.meta.clone().unwrap_or_default(),
+                mark,
                 skip,
             });
         }
@@ -663,11 +706,21 @@ pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc
                     "import-file",
                     serde_json::json!({ "itemId": w.item, "file": f.name, "outcome": outcome }),
                 );
+                if let Outcome::Imported { dest, .. } = &outcome {
+                    if !w.mark.is_empty() && f.kind != crate::metadata::Kind::Sidecar {
+                        let _ = write_precull_xmp(Path::new(dest), w.mark);
+                    }
+                }
                 // The backup runs after the main copy is verified and recorded,
                 // on this worker, with no lock held. Its failure only adds a
                 // warning; it never changes the main outcome.
                 if let (Some(br), Outcome::Imported { dest, hash }) = (&backup_root, &outcome) {
                     let b = backup_file(Path::new(dest), &root, br, hash, None);
+                    if let BackupOutcome::Copied { dest: bdest } = &b {
+                        if !w.mark.is_empty() && f.kind != crate::metadata::Kind::Sidecar {
+                            let _ = write_precull_xmp(Path::new(bdest), w.mark);
+                        }
+                    }
                     {
                         let mut sm = summary.lock();
                         match &b {
@@ -1101,5 +1154,35 @@ mod tests {
         assert_eq!((sum.imported, sum.backup_copied, sum.backup_failed), (2, 2, 0));
         assert_eq!(fs::read(bak.join("2026/10/A.ORF")).unwrap(), b"photo-a");
         assert_eq!(fs::read(bak.join("2026/11/B.ORF")).unwrap(), b"photo-b");
+    }
+
+    #[test]
+    fn precull_xmp_written_without_clobbering() {
+        let d = tempfile::tempdir().unwrap();
+        let photo = d.path().join("P1.ORF");
+        fs::write(&photo, b"raw").unwrap();
+
+        // Empty mark writes nothing.
+        write_precull_xmp(&photo, CullMark::default()).unwrap();
+        assert!(!d.path().join("P1.ORF.xmp").exists());
+
+        // Pick + 4 stars writes rating and Pick keyword.
+        write_precull_xmp(&photo, CullMark { flag: Some(CullFlag::Pick), rating: 4 }).unwrap();
+        let xml = fs::read_to_string(d.path().join("P1.ORF.xmp")).unwrap();
+        assert!(xml.contains("xmp:Rating=\"4\""));
+        assert!(xml.contains("<rdf:li>Pick</rdf:li>"));
+
+        // Never overwrites an existing sidecar.
+        write_precull_xmp(&photo, CullMark { flag: Some(CullFlag::Reject), rating: 0 }).unwrap();
+        let still = fs::read_to_string(d.path().join("P1.ORF.xmp")).unwrap();
+        assert_eq!(still, xml);
+
+        // Reject writes Rating="-1" and no Pick keyword.
+        let rej = d.path().join("P2.ORF");
+        fs::write(&rej, b"raw").unwrap();
+        write_precull_xmp(&rej, CullMark { flag: Some(CullFlag::Reject), rating: 0 }).unwrap();
+        let rej_xml = fs::read_to_string(d.path().join("P2.ORF.xmp")).unwrap();
+        assert!(rej_xml.contains("xmp:Rating=\"-1\""));
+        assert!(!rej_xml.contains("<rdf:li>Pick</rdf:li>"));
     }
 }

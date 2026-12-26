@@ -63,6 +63,7 @@ export interface Volume {
 }
 
 export type MediaKind = "raw" | "jpeg" | "other" | "video" | "sidecar";
+export type CullFlag = "pick" | "reject" | null;
 
 export interface FileView {
   name: string;
@@ -92,6 +93,8 @@ export interface ItemView {
   durationSecs: number | null;
   width: number | null;
   height: number | null;
+  flag: CullFlag;
+  rating: number;
 }
 
 export interface ScanResult {
@@ -175,6 +178,8 @@ export interface Settings {
   skipRejected: boolean;
   /** Show and import videos. */
   includeVideos: boolean;
+  /** Only auto-select photos marked as Pick or given a star rating. */
+  importOnlyMarked: boolean;
   sortBy: SortBy;
   sortDesc: boolean;
 }
@@ -202,6 +207,7 @@ export const defaultSettings: Settings = {
   includeSubfolders: true,
   skipRejected: true,
   includeVideos: true,
+  importOnlyMarked: false,
   sortBy: "capture",
   sortDesc: false,
 };
@@ -222,6 +228,17 @@ export const api = {
   listFolders: (path: string) => invoke<FolderEntry[]>("list_folders", { path }),
   closeSource: () => invoke<void>("close_source"),
   setVisible: (gen: number, start: number, end: number) => invoke<void>("set_visible", { gen, start, end }),
+  setPrecullMarks: (
+    gen: number,
+    ids: number[],
+    patch: { flag?: "pick" | "reject" | "clear"; rating?: number },
+  ) =>
+    invoke<void>("set_precull_marks", {
+      gen,
+      ids,
+      flag: patch.flag ?? null,
+      rating: patch.rating ?? null,
+    }),
   setManualImported: (gen: number, ids: number[], marked: boolean) =>
     invoke<void>("set_manual_imported", { gen, ids, marked }),
   getSettings: () => invoke<Partial<Settings> | null>("get_settings"),
@@ -247,6 +264,10 @@ export const thumbUrl = (key: string) => convertFileSrc(key, "thumb");
 /** Streams a video of the current scan (read-only, range requests). */
 const mediaBase = convertFileSrc("", "media");
 export const mediaUrl = (gen: number, itemId: number) => `${mediaBase.replace(/\/$/, "")}/${gen}/${itemId}/0`;
+
+/** Streams the full-resolution embedded JPEG preview of a photo in the current scan. */
+const previewBase = convertFileSrc("", "preview");
+export const previewUrl = (gen: number, itemId: number) => `${previewBase.replace(/\/$/, "")}/${gen}/${itemId}`;
 
 /** Clip length: 0:32, 12:05, 1:02:03. */
 export function formatClipLength(secs: number): string {

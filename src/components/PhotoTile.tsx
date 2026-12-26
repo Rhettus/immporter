@@ -1,6 +1,6 @@
 import { memo, useContext, type MouseEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, Check, CircleAlert, Clock, Cloud, Copy, Film, ImageOff, Loader2, Play, Trash2 } from "lucide-react";
+import { AlertTriangle, Ban, Check, CircleAlert, Clock, Cloud, Copy, Film, Flag, ImageOff, Loader2, Maximize2, Play, Star, Trash2 } from "lucide-react";
 import { formatClipLength, ItemView, resolutionLabel, thumbUrl } from "../api";
 import { ImportLabelsContext } from "../importLabels";
 import { selectable, useStore } from "../store";
@@ -10,6 +10,7 @@ interface Props {
   size: number;
   visibleIds: number[];
   onContextMenu: (event: MouseEvent<HTMLDivElement>, item: ItemView) => void;
+  onOpenLightbox: (id: number) => void;
 }
 
 /** Padding of the highlighted cell around the photo; the negative margin keeps the grid layout unchanged. */
@@ -21,7 +22,7 @@ function formatCapture(iso: string | null) {
   return d.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-function PhotoTile({ item, size, visibleIds, onContextMenu }: Props) {
+function PhotoTile({ item, size, visibleIds, onContextMenu, onOpenLightbox }: Props) {
   const labels = useContext(ImportLabelsContext);
   const isSelected = useStore((s) => s.selected.has(item.id));
   const isHighlighted = useStore((s) => s.highlighted.has(item.id));
@@ -32,6 +33,7 @@ function PhotoTile({ item, size, visibleIds, onContextMenu }: Props) {
   const immichUrl = useStore((s) => s.immich?.url);
   const canSelect = selectable(item, policy);
   const dimmed =
+    item.flag === "reject" ||
     item.status === "manually_imported" ||
     item.status === "in_destination" ||
     item.status === "checking" ||
@@ -77,10 +79,10 @@ function PhotoTile({ item, size, visibleIds, onContextMenu }: Props) {
       onClick={(e) =>
         highlight(item.id, e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "add" : "single", visibleIds)
       }
-      onDoubleClick={() => immichMatch && immichUrl && openUrl(`${immichUrl.replace(/\/+$/, "")}/photos/${immichMatch.assetId}`)}
+      onDoubleClick={() => onOpenLightbox(item.id)}
     >
       <div
-        className={`relative overflow-hidden rounded-md bg-surface transition-all ${
+        className={`group relative overflow-hidden rounded-md bg-surface transition-all ${
           isSelected ? "ring-2 ring-accent" : "ring-1 ring-border-color"
         } cursor-pointer`}
         style={{ width: size, height: size }}
@@ -121,26 +123,77 @@ function PhotoTile({ item, size, visibleIds, onContextMenu }: Props) {
           </button>
         )}
 
-        <div className="absolute right-2 top-2 flex gap-1">
+        <div className="absolute right-2 top-2 flex items-center gap-1">
+          {item.flag === "pick" && (
+            <span title={labels.pick} className="flex items-center rounded bg-emerald-600/90 p-1 text-white">
+              <Flag size={10} fill="currentColor" />
+            </span>
+          )}
+          {item.flag === "reject" && (
+            <span title={labels.reject} className="flex items-center rounded bg-red-600/90 p-1 text-white">
+              <Ban size={10} />
+            </span>
+          )}
+          {item.flag !== "reject" && item.rating > 0 && (
+            <span
+              title={labels.stars(item.rating)}
+              className="flex items-center gap-0.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400"
+            >
+              <Star size={9} fill="currentColor" />
+              {item.rating}
+            </span>
+          )}
           {item.status === "manually_imported" && <Badge icon={<Check size={11} />} text={labels.marked} />}
           {item.status === "in_destination" && <Badge icon={<Copy size={11} />} text="In library" />}
           {item.status === "duplicate" && <Badge icon={<Copy size={11} />} text="Imported" />}
           {item.status === "deleted" && <Badge icon={<Trash2 size={11} />} text="Deleted" />}
           {item.status !== "in_immich" && immichMatch && (
-            <span title="Also in Immich" className="flex items-center rounded bg-black/70 px-1.5 py-0.5 text-white">
+            <button
+              type="button"
+              title="Open in Immich"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (immichUrl) openUrl(`${immichUrl.replace(/\/+$/, "")}/photos/${immichMatch.assetId}`);
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className="flex items-center rounded bg-black/70 px-1.5 py-0.5 text-white hover:bg-black/90"
+            >
               <Cloud size={11} />
-            </span>
+            </button>
           )}
           {item.status === "checking" && <Badge icon={<Loader2 size={11} className="animate-spin" />} text="Checking" />}
           {item.status === "checking_immich" && (
             <Badge icon={<Loader2 size={11} className="animate-spin" />} text="Checking Immich" />
           )}
           {item.status === "in_immich" && (
-            <Badge
-              icon={immichMatch?.verified ? <Check size={11} strokeWidth={3} /> : <Cloud size={11} />}
-              text="In Immich"
-            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (immichMatch && immichUrl) openUrl(`${immichUrl.replace(/\/+$/, "")}/photos/${immichMatch.assetId}`);
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className="flex items-center"
+            >
+              <Badge
+                icon={immichMatch?.verified ? <Check size={11} strokeWidth={3} /> : <Cloud size={11} />}
+                text="In Immich"
+              />
+            </button>
           )}
+          <button
+            type="button"
+            title={labels.preview}
+            aria-label={labels.preview}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenLightbox(item.id);
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="flex items-center rounded bg-black/65 p-1 text-white opacity-0 transition-opacity hover:bg-black/90 group-hover:opacity-100 focus:opacity-100"
+          >
+            <Maximize2 size={11} />
+          </button>
         </div>
 
         {outcome && (

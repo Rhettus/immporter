@@ -12,6 +12,7 @@ const COMMANDS: &[&str] = &[
     "scan_source",
     "close_source",
     "set_visible",
+    "set_precull_marks",
     "get_settings",
     "set_manual_imported",
     "save_settings",

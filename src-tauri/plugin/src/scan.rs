@@ -1,7 +1,7 @@
 //! Scanning a source volume: stat-only walk, RAW+JPEG pairing, then
 //! background metadata + preview extraction prioritised by what is on screen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use walkdir::WalkDir;
 
+use crate::catalog::{CullFlag, CullMark};
 use crate::immich::ImmichMatch;
 use crate::metadata::{self, DateSource, Kind, PhotoMeta};
 use crate::preview::{self, ThumbCache};
@@ -97,6 +98,8 @@ pub struct ItemState {
     pub meta_done: bool,
     /// Bumped on each dedupe evaluation so stale verify results are ignored.
     pub eval_gen: u64,
+    pub flag: Option<CullFlag>,
+    pub rating: u8,
 }
 
 pub struct Item {
@@ -136,6 +139,8 @@ pub struct ItemView {
     pub duration_secs: Option<f64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub flag: Option<CullFlag>,
+    pub rating: u8,
 }
 
 pub struct Session {
@@ -480,6 +485,19 @@ impl Session {
         self.dirty.lock().push(id);
     }
 
+    pub fn apply_precull_marks(&self, marks: &HashMap<String, CullMark>) {
+        if marks.is_empty() {
+            return;
+        }
+        for (i, item) in self.items.iter().enumerate() {
+            if let Some(mark) = item.files.first().and_then(|f| marks.get(&f.key)) {
+                let mut st = self.state[i].lock();
+                st.flag = mark.flag;
+                st.rating = mark.rating;
+            }
+        }
+    }
+
     pub fn view(&self, id: u32) -> ItemView {
         let item = &self.items[id as usize];
         let st = self.state[id as usize].lock();
@@ -523,6 +541,8 @@ impl Session {
             duration_secs: pmeta.and_then(|m| m.duration_secs),
             width: pmeta.and_then(|m| m.width),
             height: pmeta.and_then(|m| m.height),
+            flag: st.flag,
+            rating: st.rating,
         }
     }
 

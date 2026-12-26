@@ -1,9 +1,10 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, CheckSquare, ChevronRight, Eye, EyeOff, Images, Loader2, Square } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckSquare, ChevronRight, Eye, EyeOff, Images, Loader2, Maximize2, Square } from "lucide-react";
 import { api, formatBytes, ItemView, SortBy, Volume } from "../api";
 import { Filter, useStore } from "../store";
 import { ImportLabelsContext } from "../importLabels";
+import ImportLightbox from "./ImportLightbox";
 import PhotoTile from "./PhotoTile";
 
 const GAP = 8;
@@ -29,8 +30,10 @@ export default function PhotoGrid() {
   const highlightAll = useStore((s) => s.highlightAll);
   const clearHighlight = useStore((s) => s.clearHighlight);
   const toggleHighlighted = useStore((s) => s.toggleHighlighted);
+  const setPrecullMarks = useStore((s) => s.setPrecullMarks);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [lightboxId, setLightboxId] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; gen: number; ids: number[] } | null>(null);
   const [markError, setMarkError] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -38,6 +41,7 @@ export default function PhotoGrid() {
 
   useEffect(() => {
     setMarkError(false);
+    setLightboxId(null);
   }, [gen, source]);
 
   useEffect(() => {
@@ -55,6 +59,8 @@ export default function PhotoGrid() {
   const visible = useMemo(() => {
     let v: ItemView[];
     if (filter === "new") v = items.filter((i) => i.status === "new" || i.status === "pending");
+    else if (filter === "marked") v = items.filter((i) => i.flag === "pick" || (i.flag !== "reject" && i.rating > 0));
+    else if (filter === "rejected") v = items.filter((i) => i.flag === "reject");
     else if (filter === "duplicates") v = items.filter((i) => i.status !== "new" && i.status !== "pending");
     else if (!hideDuplicates) v = items.slice();
     // Still-checking photos stay visible until they are known to be duplicates.
@@ -119,12 +125,16 @@ export default function PhotoGrid() {
     let fresh = 0;
     let dupes = 0;
     let checking = 0;
+    let marked = 0;
+    let rejected = 0;
     for (const i of items) {
+      if (i.flag === "reject") rejected++;
+      else if (i.flag === "pick" || i.rating > 0) marked++;
       if (i.status === "new") fresh++;
       else if (i.status === "manually_imported" || i.status === "duplicate" || i.status === "in_destination" || i.status === "in_immich" || i.status === "deleted") dupes++;
       else checking++;
     }
-    return { fresh, dupes, checking };
+    return { fresh, dupes, checking, marked, rejected };
   }, [items]);
 
   const selectedBytes = useMemo(() => {
@@ -160,30 +170,63 @@ export default function PhotoGrid() {
   }, [range?.startIndex, range?.endIndex, cols, gen, visible]);
 
   // ⌘A / ⌘D (Ctrl on Windows/Linux) highlight all / none; Space toggles the
-  // highlighted group's checks; Esc clears the highlight.
+  // highlighted group's checks; Enter/E opens the lightbox; P/X/U/0-5 pre-cull highlighted photos; Esc clears highlight.
   useEffect(() => {
+    if (lightboxId !== null) return;
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
       if (e.metaKey || e.ctrlKey) {
-        if (e.key === "a") {
+        if (e.code === "KeyA") {
           e.preventDefault();
           highlightAll(visibleIds);
-        } else if (e.key === "d") {
+        } else if (e.code === "KeyD") {
           e.preventDefault();
           clearHighlight();
         }
-      } else if (e.key === " ") {
+        return;
+      }
+      if (e.altKey) return;
+      if (e.code === "Space") {
         // Also stops Space from scrolling the grid or pressing a focused button.
         e.preventDefault();
         toggleHighlighted(visibleIds);
-      } else if (e.key === "Escape") {
+      } else if (e.code === "Escape") {
         clearHighlight();
+      } else if (e.code === "Enter" || e.code === "KeyE") {
+        const target = visibleIds.find((id) => useStore.getState().highlighted.has(id)) ?? visibleIds[0];
+        if (target !== undefined) {
+          e.preventDefault();
+          setLightboxId(target);
+        }
+      } else {
+        const targets = visibleIds.filter((id) => useStore.getState().highlighted.has(id));
+        if (targets.length === 0) return;
+        if (e.code === "KeyP") {
+          e.preventDefault();
+          const allPicked = targets.every((id) => items[id]?.flag === "pick");
+          setPrecullMarks(targets, { flag: allPicked ? "clear" : "pick" });
+        } else if (e.code === "KeyX") {
+          e.preventDefault();
+          const allRejected = targets.every((id) => items[id]?.flag === "reject");
+          setPrecullMarks(targets, { flag: allRejected ? "clear" : "reject" });
+        } else if (e.code === "KeyU") {
+          e.preventDefault();
+          setPrecullMarks(targets, { flag: "clear" });
+        } else if (e.code === "Digit0") {
+          e.preventDefault();
+          setPrecullMarks(targets, { rating: 0 });
+        } else if (/^Digit[1-5]$/.test(e.code)) {
+          e.preventDefault();
+          const n = Number(e.code.slice(5));
+          const allSame = targets.every((id) => items[id]?.flag !== "reject" && items[id]?.rating === n);
+          setPrecullMarks(targets, { rating: allSame ? 0 : n });
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visibleIds, highlightAll, clearHighlight, toggleHighlighted]);
+  }, [lightboxId, visibleIds, items, highlightAll, clearHighlight, toggleHighlighted, setPrecullMarks]);
 
   const FilterBtn = ({ value, label }: { value: Filter; label: string }) => (
     <button
@@ -202,6 +245,12 @@ export default function PhotoGrid() {
         <div className="flex items-center gap-0.5 rounded-md bg-bg-primary p-0.5">
           <FilterBtn value="all" label={`All ${items.length}`} />
           <FilterBtn value="new" label={`New ${counts.fresh}`} />
+          {(counts.marked > 0 || filter === "marked") && (
+            <FilterBtn value="marked" label={`${labels.filterMarked} ${counts.marked}`} />
+          )}
+          {(counts.rejected > 0 || filter === "rejected") && (
+            <FilterBtn value="rejected" label={`${labels.filterRejected} ${counts.rejected}`} />
+          )}
           <FilterBtn value="duplicates" label={`Duplicates ${counts.dupes}`} />
         </div>
         <button
@@ -253,6 +302,17 @@ export default function PhotoGrid() {
         <span className="whitespace-nowrap text-text-secondary">
           {selected.size} checked · {formatBytes(selectedBytes)}
         </span>
+        <button
+          className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border-color bg-surface px-2 py-1 text-[12px] hover:bg-card-active disabled:opacity-35"
+          disabled={visibleIds.length === 0}
+          onClick={() => {
+            const target = visibleIds.find((id) => useStore.getState().highlighted.has(id)) ?? visibleIds[0];
+            if (target !== undefined) setLightboxId(target);
+          }}
+          title={labels.preview}
+        >
+          <Maximize2 size={13} /> {labels.precullSection}
+        </button>
         <button
           className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border-color bg-surface px-2 py-1 text-[12px] hover:bg-card-active"
           onClick={() => selectAll(visibleIds)}
@@ -322,13 +382,22 @@ export default function PhotoGrid() {
                 style={{ top: row.start + pad, left: pad, gap: GAP, height: cell + LABEL_H }}
               >
                 {visible.slice(row.index * cols, row.index * cols + cols).map((item) => (
-                  <PhotoTile key={`${gen}-${item.id}`} item={item} size={cell} visibleIds={visibleIds} onContextMenu={openMarkMenu} />
+                  <PhotoTile key={`${gen}-${item.id}`} item={item} size={cell} visibleIds={visibleIds} onContextMenu={openMarkMenu} onOpenLightbox={setLightboxId} />
                 ))}
               </div>
             ))}
           </div>
         )}
       </div>
+      {lightboxId !== null && (
+        <ImportLightbox
+          items={visible}
+          currentId={lightboxId}
+          gen={gen}
+          onSelect={setLightboxId}
+          onClose={() => setLightboxId(null)}
+        />
+      )}
     </>
   );
 }

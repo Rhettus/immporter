@@ -1,13 +1,51 @@
 //! SQLite catalog (in the app data dir): previously imported files, an index
 //! of the destination library, settings and the import journal.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::NaiveDateTime;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
 use crate::metadata::PhotoMeta;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CullFlag {
+    Pick,
+    Reject,
+}
+
+impl CullFlag {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pick => "pick",
+            Self::Reject => "reject",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Option<Self> {
+        match s {
+            "pick" => Some(Self::Pick),
+            "reject" => Some(Self::Reject),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CullMark {
+    pub flag: Option<CullFlag>,
+    pub rating: u8,
+}
+
+impl CullMark {
+    pub fn is_empty(self) -> bool {
+        self.flag.is_none() && self.rating == 0
+    }
+}
 
 pub struct Catalog {
     conn: Mutex<Connection>,
@@ -160,6 +198,13 @@ CREATE TABLE IF NOT EXISTS import_items (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS import_items_status ON import_items(status);
+
+CREATE TABLE IF NOT EXISTS precull_marks (
+    file_key TEXT PRIMARY KEY,
+    flag TEXT NOT NULL DEFAULT '',
+    rating INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 "#;
 
 fn ts(d: &Option<NaiveDateTime>) -> Option<String> {
@@ -545,6 +590,59 @@ impl Catalog {
             .lock()
             .execute("UPDATE import_sessions SET status = 'interrupted' WHERE status = 'running'", []);
     }
+
+    // ---- pre-cull marks -------------------------------------------------
+
+    pub fn load_precull_marks(&self, keys: &[String]) -> HashMap<String, CullMark> {
+        let mut out = HashMap::new();
+        if keys.is_empty() {
+            return out;
+        }
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare_cached("SELECT flag, rating FROM precull_marks WHERE file_key = ?1")
+            .unwrap();
+        for key in keys {
+            if let Ok(Some((flag, rating))) = stmt
+                .query_row([key.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                .optional()
+            {
+                let mark = CullMark {
+                    flag: CullFlag::from_db(&flag),
+                    rating: rating.clamp(0, 5) as u8,
+                };
+                if !mark.is_empty() {
+                    out.insert(key.clone(), mark);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn set_precull_marks(&self, entries: &[(String, CullMark)]) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO precull_marks(file_key, flag, rating, updated_at)
+                 VALUES (?1, ?2, ?3, datetime('now'))
+                 ON CONFLICT(file_key) DO UPDATE SET
+                   flag = excluded.flag,
+                   rating = excluded.rating,
+                   updated_at = datetime('now')",
+            )?;
+            let mut del = tx.prepare_cached("DELETE FROM precull_marks WHERE file_key = ?1")?;
+            for (key, mark) in entries {
+                if mark.is_empty() {
+                    del.execute([key.as_str()])?;
+                } else {
+                    let flag_str = mark.flag.map_or("", CullFlag::as_str);
+                    upsert.execute(params![key.as_str(), flag_str, i64::from(mark.rating.min(5))])?;
+                }
+            }
+        }
+        tx.commit()
+    }
 }
 
 #[cfg(test)]
@@ -645,5 +743,26 @@ mod tests {
 
         c.set_setting("import_counter", "not-a-number").unwrap();
         assert_eq!(c.next_counter().unwrap(), 1);
+    }
+
+    #[test]
+    fn precull_marks_roundtrip_and_delete_when_empty() {
+        let c = Catalog::open_in_memory().unwrap();
+        let k1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let k2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
+        c.set_precull_marks(&[
+            (k1.clone(), CullMark { flag: Some(CullFlag::Pick), rating: 4 }),
+            (k2.clone(), CullMark { flag: Some(CullFlag::Reject), rating: 0 }),
+        ])
+        .unwrap();
+        let loaded = c.load_precull_marks(&[k1.clone(), k2.clone()]);
+        assert_eq!(loaded.get(&k1), Some(&CullMark { flag: Some(CullFlag::Pick), rating: 4 }));
+        assert_eq!(loaded.get(&k2), Some(&CullMark { flag: Some(CullFlag::Reject), rating: 0 }));
+
+        // Clearing removes the row.
+        c.set_precull_marks(&[(k1.clone(), CullMark::default())]).unwrap();
+        let loaded = c.load_precull_marks(&[k1.clone(), k2.clone()]);
+        assert!(!loaded.contains_key(&k1));
+        assert_eq!(loaded.get(&k2), Some(&CullMark { flag: Some(CullFlag::Reject), rating: 0 }));
     }
 }
