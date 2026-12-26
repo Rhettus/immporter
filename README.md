@@ -45,13 +45,15 @@ It is built with [Tauri 2](https://tauri.app), Rust and React. Its look follows 
    **Culling with FastRawViewer first?** It moves your picks into `_Selected` and your culls into `_Rejected` on the card. Click `DCIM › 100OMSYS › _Selected` in the card's tree to import only your picks. A breadcrumb above the grid shows which folder you're looking at.
 2. **Pick a destination** in the right pane: choose your photo library root (e.g. `~/Pictures`). The app indexes it in the background. The status line shows how many photos it knows about, and **Rebuild** forces a full re-scan and re-hash.
 3. **Review the grid.**
-   - A **checked** photo (white box and outline) will be imported. New photos start checked.
-   - Click a photo's **checkbox** to check or uncheck it. **Check all** / **Uncheck all** in the toolbar change every photo shown.
+   - A **checked** photo (white box) will be imported. New photos start checked.
+   - Click a photo's **checkbox** to check or uncheck it. **Check all** / **Uncheck all** in the bar below the grid change every photo shown.
    - Clicking the photo itself only **highlights** it (a lighter cell). Shift-click highlights a range and ⌘-click (Ctrl on Windows/Linux) adds or removes one photo.
    - Clicking the checkbox of a highlighted photo applies to the **whole highlighted group**: if that photo was checked, they are all unchecked, and the other way round. **Space** does the same from the keyboard.
    - ⌘A / ⌘D highlight all photos or none; **Esc** or a click on empty space also clears the highlight. Duplicates in a highlighted group are left alone.
-   - The filter at the top switches between All, New and Duplicates. **Hide duplicates** (the eye button) removes photos already in your library from the All view. The slider changes the tile size.
+   - The filter at the top switches between All, New, Picked / Rated, Rejected and Duplicates. **Hide duplicates** (the eye button) removes photos already in your library from the All view. The slider changes the tile size.
    - **Sort** by Capture time (the default), File name or Folder; ↑/↓ reverses the order. Until a photo's EXIF date has been read, its file time stands in, so the order rarely shifts.
+   - **Double-click** a photo (or press **Enter** or **E**) to see its full-size embedded JPEG in the lightbox. Click it or press **Z** for 100%, scroll to zoom and drag to pan. The zoom and position stay the same from photo to photo.
+   - Mark keepers there or in the grid: **P** picks, **X** rejects, **U** clears the flag and **1**-**5** rate. Rejected photos are not imported. **Only import picked or rated** checks only the marked ones. The card itself is never written to; flags and stars go into an XMP file beside each imported photo.
 4. **Set the folder structure and file naming** (see [Templates](#templates)). The **Example** box shows exactly where the first selected photo will go.
 5. Press **Import**. A progress dialog shows speed and time remaining. When it finishes, you get a summary with **Retry failed** and **Show in folder**.
 
@@ -64,7 +66,7 @@ It is built with [Tauri 2](https://tauri.app), Rust and React. Its look follows 
 | **Deleted** | This app imported the file before, but that copy is gone and the photo isn't in your library or Immich, so you probably deleted it on purpose. It is skipped unless **Import previously deleted** is on. |
 | **Checking** | Name, size and EXIF match a library file; the hash comparison is running. |
 | **☁** (next to another badge) | Also in your Immich library. Shown for photos already in the destination or import history, e.g. after copying your library to a NAS that Immich indexes. |
-| **In Immich** | Found in your Immich library (☁ matched by name, size and capture time; ✓ matched by file contents). Skipped unless **Import duplicates** is on. Double-click opens the photo in Immich. |
+| **In Immich** | Found in your Immich library (☁ matched by name, size and capture time; ✓ matched by file contents). Skipped unless **Import duplicates** is on. |
 | **Checking Immich** | New locally; waiting for Immich's answer. |
 | ⚠ next to the date | The file has no EXIF capture date; the file's creation or modification time is used instead. |
 | ✓ / ! | Result of the last import: verified copy, or failed (hover the tile for the reason). |
