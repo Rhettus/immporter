@@ -4,10 +4,17 @@
    classes, never the host's sources. */
 @layer theme, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
-@import "tailwindcss/utilities.css" layer(utilities) source(none);
-@source "./";
 @import "./tokens.css";
 @import "./ui.css";
+@source "./";
+
+/* Utilities apply only under .immporter: this stylesheet stays loaded in the
+   host, whose own classes can have the same names (.fixed, .collapse). */
+@layer utilities {
+  :where(.immporter) {
+    @tailwind utilities source(none);
+  }
+}
 
 /* The palette; a host maps these to its own colours on .immporter. */
 .immporter {
