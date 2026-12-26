@@ -523,6 +523,30 @@
           "markdownDescription": "Denies the set_dedupe_config command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_manual_imported command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-manual-imported",
+          "markdownDescription": "Enables the set_manual_imported command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_manual_imported command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-manual-imported",
+          "markdownDescription": "Denies the set_manual_imported command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_precull_marks command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-precull-marks",
+          "markdownDescription": "Enables the set_precull_marks command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_precull_marks command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-precull-marks",
+          "markdownDescription": "Denies the set_precull_marks command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_visible command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-visible",
@@ -559,10 +583,10 @@
           "markdownDescription": "Denies the test_immich command without any pre-configured scope."
         },
         {
-          "description": "Everything the importer's own UI calls.\n#### This default permission set includes:\n\n- `allow-dev-autoload-source`\n- `allow-list-volumes`\n- `allow-list-folders`\n- `allow-pick-source`\n- `allow-pick-destination`\n- `allow-list-granted-destinations`\n- `allow-forget-destination`\n- `allow-save-video-thumb`\n- `allow-scan-source`\n- `allow-close-source`\n- `allow-set-visible`\n- `allow-get-settings`\n- `allow-save-settings`\n- `allow-set-dedupe-config`\n- `allow-rebuild-dest-index`\n- `allow-example-path`\n- `allow-get-immich-settings`\n- `allow-save-immich-settings`\n- `allow-forget-immich-key`\n- `allow-test-immich`\n- `allow-start-import`\n- `allow-cancel-import`",
+          "description": "Everything the importer's own UI calls.\n#### This default permission set includes:\n\n- `allow-dev-autoload-source`\n- `allow-list-volumes`\n- `allow-list-folders`\n- `allow-pick-source`\n- `allow-pick-destination`\n- `allow-list-granted-destinations`\n- `allow-forget-destination`\n- `allow-save-video-thumb`\n- `allow-scan-source`\n- `allow-close-source`\n- `allow-set-visible`\n- `allow-set-precull-marks`\n- `allow-get-settings`\n- `allow-set-manual-imported`\n- `allow-save-settings`\n- `allow-set-dedupe-config`\n- `allow-rebuild-dest-index`\n- `allow-example-path`\n- `allow-get-immich-settings`\n- `allow-save-immich-settings`\n- `allow-forget-immich-key`\n- `allow-test-immich`\n- `allow-start-import`\n- `allow-cancel-import`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Everything the importer's own UI calls.\n#### This default permission set includes:\n\n- `allow-dev-autoload-source`\n- `allow-list-volumes`\n- `allow-list-folders`\n- `allow-pick-source`\n- `allow-pick-destination`\n- `allow-list-granted-destinations`\n- `allow-forget-destination`\n- `allow-save-video-thumb`\n- `allow-scan-source`\n- `allow-close-source`\n- `allow-set-visible`\n- `allow-get-settings`\n- `allow-save-settings`\n- `allow-set-dedupe-config`\n- `allow-rebuild-dest-index`\n- `allow-example-path`\n- `allow-get-immich-settings`\n- `allow-save-immich-settings`\n- `allow-forget-immich-key`\n- `allow-test-immich`\n- `allow-start-import`\n- `allow-cancel-import`"
+          "markdownDescription": "Everything the importer's own UI calls.\n#### This default permission set includes:\n\n- `allow-dev-autoload-source`\n- `allow-list-volumes`\n- `allow-list-folders`\n- `allow-pick-source`\n- `allow-pick-destination`\n- `allow-list-granted-destinations`\n- `allow-forget-destination`\n- `allow-save-video-thumb`\n- `allow-scan-source`\n- `allow-close-source`\n- `allow-set-visible`\n- `allow-set-precull-marks`\n- `allow-get-settings`\n- `allow-set-manual-imported`\n- `allow-save-settings`\n- `allow-set-dedupe-config`\n- `allow-rebuild-dest-index`\n- `allow-example-path`\n- `allow-get-immich-settings`\n- `allow-save-immich-settings`\n- `allow-forget-immich-key`\n- `allow-test-immich`\n- `allow-start-import`\n- `allow-cancel-import`"
         }
       ]
     }

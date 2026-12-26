@@ -15,7 +15,9 @@ Everything the importer's own UI calls.
 - `allow-scan-source`
 - `allow-close-source`
 - `allow-set-visible`
+- `allow-set-precull-marks`
 - `allow-get-settings`
+- `allow-set-manual-imported`
 - `allow-save-settings`
 - `allow-set-dedupe-config`
 - `allow-rebuild-dest-index`
@@ -526,6 +528,58 @@ Enables the set_dedupe_config command without any pre-configured scope.
 <td>
 
 Denies the set_dedupe_config command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`immporter:allow-set-manual-imported`
+
+</td>
+<td>
+
+Enables the set_manual_imported command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`immporter:deny-set-manual-imported`
+
+</td>
+<td>
+
+Denies the set_manual_imported command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`immporter:allow-set-precull-marks`
+
+</td>
+<td>
+
+Enables the set_precull_marks command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`immporter:deny-set-precull-marks`
+
+</td>
+<td>
+
+Denies the set_precull_marks command without any pre-configured scope.
 
 </td>
 </tr>
