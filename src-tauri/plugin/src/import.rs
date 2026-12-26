@@ -33,6 +33,12 @@ pub struct ImportOpts {
     pub item_ids: Vec<u32>,
     /// Re-read the source a second time and compare hashes.
     pub paranoid: bool,
+    /// Optional second destination. Every file imported into `dest_root` is
+    /// also copied here, to the same relative path, and verified the same way.
+    /// The backup is never part of the library: the catalog, duplicate checks
+    /// and import history only know `dest_root`.
+    #[serde(default)]
+    pub backup_root: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -371,6 +377,130 @@ pub fn recover(catalog: &Catalog) -> usize {
     items.len()
 }
 
+/// Result of the backup copy of one imported file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BackupOutcome {
+    Copied { dest: String },
+    AlreadyPresent { dest: String },
+    Failed { error: String },
+}
+
+/// Validate a backup folder against the grants and the main destination.
+/// Returns the canonical path. It must be a granted destination folder that
+/// is not the main destination, inside it, or containing it, and not on the
+/// source card.
+/// `check_dest` is the grants lookup; the caller takes the grants lock only
+/// for it, so the folder checks below never run under that lock.
+pub fn check_backup_root(
+    check_dest: impl FnOnce(&Path) -> Result<PathBuf, String>,
+    dest: &Path,
+    backup: &str,
+    source_mount: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let b = check_dest(Path::new(backup))?;
+    if !b.is_dir() {
+        return Err(format!("Backup folder {backup} does not exist"));
+    }
+    if b.starts_with(dest) || dest.starts_with(&b) {
+        return Err("The backup folder must be separate from the destination: not the same folder, inside it, or containing it.".into());
+    }
+    if let Some(m) = source_mount.and_then(|m| m.canonicalize().ok()) {
+        if b.starts_with(m) {
+            return Err("The backup folder is on the source card. The card is never written to.".into());
+        }
+    }
+    Ok(b)
+}
+
+/// Copy a file that was just imported to `main_file` into the backup root at
+/// the same path relative to `root`, verified like the main copy (fsync,
+/// re-read, hash against the main copy's hash, no-clobber rename). The main
+/// copy is the source, so the card is not read a second time.
+pub fn backup_file(main_file: &Path, root: &Path, backup_root: &Path, hash: &str, fault: Fault) -> BackupOutcome {
+    let fail = |e: String| BackupOutcome::Failed { error: e };
+    let Ok(rel) = main_file.strip_prefix(root) else {
+        return fail("File is outside the destination".into());
+    };
+    let planned = backup_root.join(rel);
+    let dir = planned.parent().unwrap_or(backup_root).to_path_buf();
+    if let Err(e) = fs::create_dir_all(&dir) {
+        return fail(format!("Cannot create {}: {e}", dir.display()));
+    }
+    let md = match fs::metadata(main_file) {
+        Ok(m) => m,
+        Err(e) => return fail(format!("Cannot read imported file: {e}")),
+    };
+    let stem = planned.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = planned.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let mut suffix = 0u32;
+    let mut attempt = 0u32;
+    let mut last_err = String::new();
+    while attempt < MAX_ATTEMPTS {
+        let final_path = dir.join(template::with_suffix(&stem, &ext, suffix));
+        let final_str = final_path.to_string_lossy().to_string();
+        if let Ok(existing) = fs::symlink_metadata(&final_path) {
+            if existing.is_file() && existing.len() == md.len() {
+                if let Ok((dh, _)) = readonly::hash_file(&final_path, true) {
+                    if hex(dh) == hash {
+                        return BackupOutcome::AlreadyPresent { dest: final_str };
+                    }
+                }
+            }
+            suffix += 1;
+            if suffix > 999 {
+                return fail("No free file name in the backup folder".into());
+            }
+            continue;
+        }
+        let temp = temp_path_for(&final_path);
+        attempt += 1;
+        let result = (|| -> Result<(), String> {
+            let (stream_hash, n) = match copy_hashing(main_file, &temp, true, attempt, fault, &|_| {}) {
+                Ok(v) => v,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err("temp-exists".into()),
+                Err(e) => return Err(format!("Backup copy failed: {e}")),
+            };
+            if n != md.len() || stream_hash != hash {
+                return Err("Verification failed: backup does not match the imported file".into());
+            }
+            copy_times(&md, &temp).map_err(|e| format!("Setting file times failed: {e}"))?;
+            fsync_dir(&dir).map_err(|e| format!("fsync failed: {e}"))?;
+            let (dest_hash, dn) = readonly::hash_file(&temp, true).map_err(|e| format!("Verify read failed: {e}"))?;
+            if dn != md.len() || hex(dest_hash) != hash {
+                return Err("Verification failed: backup does not match the imported file".into());
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => match rename_noreplace(&temp, &final_path) {
+                Ok(()) => {
+                    let _ = fsync_dir(&dir);
+                    return BackupOutcome::Copied { dest: final_str };
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    let _ = fs::remove_file(&temp);
+                    attempt -= 1;
+                    suffix += 1;
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&temp);
+                    last_err = format!("Rename failed: {e}");
+                }
+            },
+            Err(e) if e == "temp-exists" => {
+                attempt -= 1;
+                suffix += 1;
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&temp);
+                last_err = e;
+            }
+        }
+    }
+    fail(format!("{last_err} (after {MAX_ATTEMPTS} attempts)"))
+}
+
 #[derive(Default, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
@@ -382,11 +512,17 @@ pub struct Summary {
     pub bytes: u64,
     pub seconds: f64,
     pub cancelled: bool,
+    /// Files copied to (or already in) the backup folder.
+    pub backup_copied: u32,
+    /// Files whose backup copy failed. Their main import is unaffected.
+    pub backup_failed: u32,
+    pub backup_failed_items: Vec<u32>,
 }
 
 /// Run an import for the selected items of a scan session.
 pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc<AtomicBool>) -> Summary {
     let root = PathBuf::from(&opts.dest_root);
+    let backup_root = opts.backup_root.as_ref().map(PathBuf::from);
     let started = Instant::now();
     let session_id = match catalog.session_start(&opts.dest_root) {
         Ok(id) => id,
@@ -396,9 +532,11 @@ pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc
         }
     };
 
-    // Order by capture date so {seq} counts in shooting order.
+    // Order by capture date so {seq} and {counter} count in shooting order.
     let mut ids: Vec<u32> = opts.item_ids.iter().copied().filter(|&i| (i as usize) < s.items.len()).collect();
     ids.sort_by_key(|&i| (s.item_date(i), i));
+
+    let start_counter = catalog.next_counter().unwrap_or(1);
 
     struct Planned {
         item: u32,
@@ -422,16 +560,26 @@ pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc
             }
             continue;
         };
+        let seq = n as u32 + 1;
         let ctx = template::Ctx {
             date,
             make: primary_meta.make.as_deref(),
             model: primary_meta.model.as_deref(),
             original: &item.files[0].stem,
-            seq: n as u32 + 1,
+            seq,
+            counter: template::advance_counter(start_counter, seq - 1),
+            lens: primary_meta.lens.as_deref(),
+            focal_length: primary_meta.focal_length.as_deref(),
+            aperture: primary_meta.aperture.as_deref(),
+            shutter_speed: primary_meta.shutter_speed.as_deref(),
         };
         for (fi, f) in item.files.iter().enumerate() {
             let fs = &st.files[fi];
-            let skip = (fs.status == Some(FileStatus::InDestination)).then(|| "Already in destination".to_string());
+            let skip = match fs.status {
+                Some(FileStatus::InDestination) => Some("Already in destination".to_string()),
+                Some(FileStatus::ManuallyImported) => Some("Marked as imported".to_string()),
+                _ => None,
+            };
             work.push(Planned {
                 item: id,
                 file: fi,
@@ -449,6 +597,7 @@ pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc
     let files_done = AtomicU64::new(0);
     let next = AtomicU64::new(0);
     let summary = Mutex::new(Summary::default());
+    let imported_items = Mutex::new(std::collections::HashSet::<u32>::new());
     let last_emit = Mutex::new(Instant::now());
 
     let emit_progress = |force: bool, current: &str| {
@@ -496,7 +645,10 @@ pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc
                 {
                     let mut sm = summary.lock();
                     match &outcome {
-                        Outcome::Imported { .. } => sm.imported += 1,
+                        Outcome::Imported { .. } => {
+                            sm.imported += 1;
+                            imported_items.lock().insert(w.item);
+                        }
                         Outcome::AlreadyPresent { .. } => sm.already_present += 1,
                         Outcome::Skipped { .. } => sm.skipped += 1,
                         Outcome::Failed { .. } => {
@@ -511,6 +663,25 @@ pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc
                     "import-file",
                     serde_json::json!({ "itemId": w.item, "file": f.name, "outcome": outcome }),
                 );
+                // The backup runs after the main copy is verified and recorded,
+                // on this worker, with no lock held. Its failure only adds a
+                // warning; it never changes the main outcome.
+                if let (Some(br), Outcome::Imported { dest, hash }) = (&backup_root, &outcome) {
+                    let b = backup_file(Path::new(dest), &root, br, hash, None);
+                    {
+                        let mut sm = summary.lock();
+                        match &b {
+                            BackupOutcome::Failed { .. } => {
+                                sm.backup_failed += 1;
+                                if !sm.backup_failed_items.contains(&w.item) {
+                                    sm.backup_failed_items.push(w.item);
+                                }
+                            }
+                            _ => sm.backup_copied += 1,
+                        }
+                    }
+                    s.emit("import-backup", serde_json::json!({ "itemId": w.item, "file": f.name, "outcome": b }));
+                }
                 emit_progress(true, &f.name);
             });
         }
@@ -524,6 +695,14 @@ pub fn run(catalog: Arc<Catalog>, s: Arc<Session>, opts: ImportOpts, cancel: Arc
         session_id,
         if sm.cancelled { "cancelled" } else if sm.failed > 0 { "failed" } else { "done" },
     );
+    let imported_items = imported_items.into_inner().len() as u32;
+    if imported_items > 0
+        && (template::uses_counter(&opts.folder_tpl) || template::uses_counter(&opts.name_tpl))
+    {
+        if let Err(e) = catalog.set_next_counter(template::advance_counter(start_counter, imported_items)) {
+            eprintln!("Failed to persist import counter: {e}");
+        }
+    }
     sm
 }
 
@@ -575,6 +754,94 @@ mod tests {
         let out = import_file(&c, sid, &lib, &job, &PhotoMeta::default(), false, None, &|_| {});
         assert!(matches!(out, Outcome::AlreadyPresent { .. }));
         assert_eq!(fs::read_dir(lib.join("2026/October")).unwrap().count(), 1);
+    }
+
+    fn imported(c: &Catalog, card: &Path, lib: &Path, name: &str) -> (PathBuf, String) {
+        fs::create_dir_all(card).unwrap();
+        let src = source(card, name, &data());
+        let sid = c.session_start("lib").unwrap();
+        let job = FileJob { src: &src, rel: format!("2026/October/{name}").into(), known_hash: None };
+        match import_file(c, sid, lib, &job, &PhotoMeta::default(), false, None, &|_| {}) {
+            Outcome::Imported { dest, hash } => (PathBuf::from(dest), hash),
+            o => panic!("{o:?}"),
+        }
+    }
+
+    #[test]
+    fn backup_copy_is_written_and_verified() {
+        let d = tempfile::tempdir().unwrap();
+        let (card, lib, bak) = (d.path().join("card"), d.path().join("lib"), d.path().join("bak"));
+        fs::create_dir_all(&bak).unwrap();
+        let c = Catalog::open_in_memory().unwrap();
+        let (main, hash) = imported(&c, &card, &lib, "P1.ORF");
+        let out = backup_file(&main, &lib, &bak, &hash, None);
+        let want = bak.join("2026/October/P1.ORF");
+        assert_eq!(out, BackupOutcome::Copied { dest: want.to_string_lossy().into() });
+        assert_eq!(fs::read(&want).unwrap(), data());
+        assert_eq!(fs::metadata(&want).unwrap().modified().unwrap(), fs::metadata(&main).unwrap().modified().unwrap());
+        assert!(!temp_path_for(&want).exists());
+        // Again: the same content is recognised, nothing is copied twice.
+        assert!(matches!(backup_file(&main, &lib, &bak, &hash, None), BackupOutcome::AlreadyPresent { .. }));
+        // A different file at the name is never overwritten.
+        fs::write(&want, b"other").unwrap();
+        let out = backup_file(&main, &lib, &bak, &hash, None);
+        assert!(matches!(out, BackupOutcome::Copied { .. }));
+        assert_eq!(fs::read(&want).unwrap(), b"other");
+        assert_eq!(fs::read_dir(bak.join("2026/October")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn corrupt_backup_is_rejected_and_cleaned() {
+        let d = tempfile::tempdir().unwrap();
+        let (card, lib, bak) = (d.path().join("card"), d.path().join("lib"), d.path().join("bak"));
+        fs::create_dir_all(&bak).unwrap();
+        let c = Catalog::open_in_memory().unwrap();
+        let (main, hash) = imported(&c, &card, &lib, "P1.ORF");
+        let flip = |_a: u32, b: &mut [u8]| b[0] ^= 0xff;
+        let out = backup_file(&main, &lib, &bak, &hash, Some(&flip));
+        assert!(matches!(out, BackupOutcome::Failed { .. }), "{out:?}");
+        assert_eq!(fs::read_dir(bak.join("2026/October")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn backup_failure_leaves_main_import_intact() {
+        let d = tempfile::tempdir().unwrap();
+        let (card, lib, bak) = (d.path().join("card"), d.path().join("lib"), d.path().join("bak"));
+        fs::create_dir_all(&bak).unwrap();
+        // A file where the backup needs a folder makes the backup fail.
+        fs::write(bak.join("2026"), b"in the way").unwrap();
+        let c = Catalog::open_in_memory().unwrap();
+        let (main, hash) = imported(&c, &card, &lib, "P1.ORF");
+        let out = backup_file(&main, &lib, &bak, &hash, None);
+        assert!(matches!(out, BackupOutcome::Failed { .. }), "{out:?}");
+        assert_eq!(fs::read(&main).unwrap(), data());
+        assert_eq!(c.imported_by_name_size("P1.ORF", data().len() as u64).len(), 1);
+    }
+
+    #[test]
+    fn backup_root_must_be_granted_and_separate() {
+        let d = tempfile::tempdir().unwrap();
+        let cat = Catalog::open(&d.path().join("catalog.sqlite")).unwrap();
+        let mk = |n: &str| {
+            let p = d.path().join(n);
+            fs::create_dir_all(&p).unwrap();
+            p
+        };
+        let (lib, bak, other) = (mk("lib"), mk("bak"), mk("other"));
+        fs::create_dir_all(lib.join("inner")).unwrap();
+        let mut g = crate::grants::Grants::load(&cat, None, None);
+        let lib_c = g.grant_dest(&cat, &lib).unwrap();
+        // not granted
+        assert!(check_backup_root(|p| g.check_dest(p), &lib_c, bak.to_str().unwrap(), None).is_err());
+        let bak_c = g.grant_dest(&cat, &bak).unwrap();
+        g.grant_dest(&cat, &other).unwrap();
+        assert_eq!(check_backup_root(|p| g.check_dest(p), &lib_c, bak.to_str().unwrap(), None).unwrap(), bak_c);
+        // same, inside, containing
+        assert!(check_backup_root(|p| g.check_dest(p), &lib_c, lib.to_str().unwrap(), None).is_err());
+        assert!(check_backup_root(|p| g.check_dest(p), &lib_c, lib.join("inner").to_str().unwrap(), None).is_err());
+        assert!(check_backup_root(|p| g.check_dest(p), &lib_c.join("inner"), lib.to_str().unwrap(), None).is_err());
+        // on the source card
+        assert!(check_backup_root(|p| g.check_dest(p), &lib_c, bak.to_str().unwrap(), Some(&bak)).is_err());
     }
 
     #[test]
@@ -674,5 +941,165 @@ mod tests {
         assert!(!temp.exists());
         assert!(other.exists());
         assert!(c.interrupted_items().is_empty());
+    }
+
+    #[test]
+    fn persistent_counter_across_imports_and_wraparound() {
+        use crate::metadata::parse_exif_datetime;
+        use crate::scan::Session;
+
+        let d = tempfile::tempdir().unwrap();
+        let (card, lib) = (d.path().join("card"), d.path().join("lib"));
+        fs::create_dir_all(&card).unwrap();
+        fs::create_dir_all(&lib).unwrap();
+        let c = Arc::new(Catalog::open_in_memory().unwrap());
+
+        let make_session = |files: Vec<(&str, &[u8], &str)>| {
+            let groups: Vec<Vec<SourceFile>> = files
+                .iter()
+                .map(|(name, bytes, _)| vec![source(&card, name, bytes)])
+                .collect();
+            let s = Session::new("card".into(), card.clone(), groups, Arc::new(|_, _| {}));
+            for (idx, (_, _, ts)) in files.iter().enumerate() {
+                let mut st = s.state[idx].lock();
+                st.files[0].meta = Some(PhotoMeta {
+                    capture: parse_exif_datetime(ts),
+                    ..Default::default()
+                });
+                st.meta_done = true;
+            }
+            s
+        };
+
+        // First import: 0001 and 0002.
+        let s1 = make_session(vec![
+            ("A.ORF", b"photo-a", "2026:10:05 10:00:01"),
+            ("B.ORF", b"photo-b", "2026:10:05 10:00:02"),
+        ]);
+        let sum1 = run(
+            c.clone(),
+            s1,
+            ImportOpts {
+                dest_root: lib.to_string_lossy().into(),
+                folder_tpl: String::new(),
+                name_tpl: "shot_{counter}".into(),
+                item_ids: vec![0, 1],
+                paranoid: false,
+                backup_root: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(sum1.imported, 2);
+        assert!(lib.join("shot_0001.ORF").exists());
+        assert!(lib.join("shot_0002.ORF").exists());
+        assert_eq!(c.next_counter().unwrap(), 3);
+
+        // Second import: continues at 0003 and 0004.
+        let s2 = make_session(vec![
+            ("C.ORF", b"photo-c", "2026:10:05 10:00:03"),
+            ("D.ORF", b"photo-d", "2026:10:05 10:00:04"),
+        ]);
+        let sum2 = run(
+            c.clone(),
+            s2,
+            ImportOpts {
+                dest_root: lib.to_string_lossy().into(),
+                folder_tpl: String::new(),
+                name_tpl: "shot_{counter}".into(),
+                item_ids: vec![0, 1],
+                paranoid: false,
+                backup_root: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(sum2.imported, 2);
+        assert!(lib.join("shot_0003.ORF").exists());
+        assert!(lib.join("shot_0004.ORF").exists());
+        assert_eq!(c.next_counter().unwrap(), 5);
+
+        // Wraparound from 9999 -> 0001 on the second photo.
+        c.set_next_counter(9999).unwrap();
+        let s3 = make_session(vec![
+            ("E.ORF", b"photo-e", "2026:10:05 10:00:05"),
+            ("F.ORF", b"photo-f", "2026:10:05 10:00:06"),
+        ]);
+        let sum3 = run(
+            c.clone(),
+            s3,
+            ImportOpts {
+                dest_root: lib.to_string_lossy().into(),
+                folder_tpl: String::new(),
+                name_tpl: "shot_{counter}".into(),
+                item_ids: vec![0, 1],
+                paranoid: false,
+                backup_root: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(sum3.imported, 2);
+        assert!(lib.join("shot_9999.ORF").exists());
+        assert!(lib.join("shot_0001.ORF").exists());
+        assert_eq!(c.next_counter().unwrap(), 2);
+    }
+    #[test]
+    fn run_copies_to_backup_and_counts_failures() {
+        use crate::metadata::parse_exif_datetime;
+        use crate::scan::Session;
+
+        let d = tempfile::tempdir().unwrap();
+        let (card, lib, bak) = (d.path().join("card"), d.path().join("lib"), d.path().join("bak"));
+        for p in [&card, &lib, &bak] {
+            fs::create_dir_all(p).unwrap();
+        }
+        let c = Arc::new(Catalog::open_in_memory().unwrap());
+        let files: [(&str, &[u8], &str); 2] =
+            [("A.ORF", b"photo-a", "2026:10:05 10:00:01"), ("B.ORF", b"photo-b", "2026:11:05 10:00:02")];
+        let groups: Vec<Vec<SourceFile>> = files.iter().map(|(n, b, _)| vec![source(&card, n, b)]).collect();
+        let s = Session::new("card".into(), card.clone(), groups, Arc::new(|_, _| {}));
+        for (i, (_, _, ts)) in files.iter().enumerate() {
+            let mut st = s.state[i].lock();
+            st.files[0].meta = Some(PhotoMeta { capture: parse_exif_datetime(ts), ..Default::default() });
+            st.meta_done = true;
+        }
+        // October's backup folder is blocked by a file; November's is free.
+        fs::write(bak.join("2026"), b"x").unwrap();
+        let opts = ImportOpts {
+            dest_root: lib.to_string_lossy().into(),
+            folder_tpl: "{YYYY}/{MM}".into(),
+            name_tpl: "{original}".into(),
+            item_ids: vec![0, 1],
+            paranoid: false,
+            backup_root: Some(bak.to_string_lossy().into()),
+        };
+        let sum = run(c, s, opts, Arc::new(AtomicBool::new(false)));
+        // Both share the blocked "2026" entry, so both backups fail; both imports stand.
+        assert_eq!((sum.imported, sum.failed), (2, 0));
+        assert_eq!((sum.backup_copied, sum.backup_failed), (0, 2));
+        assert!(lib.join("2026/10/A.ORF").exists() && lib.join("2026/11/B.ORF").exists());
+        // Unblock: a fresh run of the same files is "already present"; backups are only for new imports,
+        // so check the happy path with a new destination root.
+        fs::remove_file(bak.join("2026")).unwrap();
+        let lib2 = d.path().join("lib2");
+        fs::create_dir_all(&lib2).unwrap();
+        let groups: Vec<Vec<SourceFile>> = files.iter().map(|(n, b, _)| vec![source(&card, n, b)]).collect();
+        let s = Session::new("card".into(), card.clone(), groups, Arc::new(|_, _| {}));
+        for (i, (_, _, ts)) in files.iter().enumerate() {
+            let mut st = s.state[i].lock();
+            st.files[0].meta = Some(PhotoMeta { capture: parse_exif_datetime(ts), ..Default::default() });
+            st.meta_done = true;
+        }
+        let opts = ImportOpts {
+            dest_root: lib2.to_string_lossy().into(),
+            folder_tpl: "{YYYY}/{MM}".into(),
+            name_tpl: "{original}".into(),
+            item_ids: vec![0, 1],
+            paranoid: false,
+            backup_root: Some(bak.to_string_lossy().into()),
+        };
+        let c2 = Arc::new(Catalog::open_in_memory().unwrap());
+        let sum = run(c2, s, opts, Arc::new(AtomicBool::new(false)));
+        assert_eq!((sum.imported, sum.backup_copied, sum.backup_failed), (2, 2, 0));
+        assert_eq!(fs::read(bak.join("2026/10/A.ORF")).unwrap(), b"photo-a");
+        assert_eq!(fs::read(bak.join("2026/11/B.ORF")).unwrap(), b"photo-b");
     }
 }

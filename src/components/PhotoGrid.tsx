@@ -1,14 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, CheckSquare, ChevronRight, Eye, EyeOff, Images, Loader2, Square } from "lucide-react";
 import { api, formatBytes, ItemView, SortBy, Volume } from "../api";
 import { Filter, useStore } from "../store";
+import { ImportLabelsContext } from "../importLabels";
 import PhotoTile from "./PhotoTile";
 
 const GAP = 8;
 const LABEL_H = 34;
 
 export default function PhotoGrid() {
+  const labels = useContext(ImportLabelsContext);
+  const updatingMarks = useStore((s) => s.updatingMarks);
   const items = useStore((s) => s.items);
   const gen = useStore((s) => s.gen);
   const source = useStore((s) => s.source);
@@ -28,7 +31,14 @@ export default function PhotoGrid() {
   const toggleHighlighted = useStore((s) => s.toggleHighlighted);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; gen: number; ids: number[] } | null>(null);
+  const [markError, setMarkError] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
+
+  useEffect(() => {
+    setMarkError(false);
+  }, [gen, source]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -50,11 +60,60 @@ export default function PhotoGrid() {
     // Still-checking photos stay visible until they are known to be duplicates.
     else
       v = items.filter(
-        (i) => i.status !== "duplicate" && i.status !== "in_immich" && i.status !== "in_destination" && i.status !== "deleted",
+        (i) => i.status !== "manually_imported" && i.status !== "duplicate" && i.status !== "in_immich" && i.status !== "in_destination" && i.status !== "deleted",
       );
     return sortItems(v, sortBy, sortDesc);
   }, [items, filter, hideDuplicates, sortBy, sortDesc]);
   const visibleIds = useMemo(() => visible.map((i) => i.id), [visible]);
+
+  const openMarkMenu = useCallback((event: MouseEvent<HTMLDivElement>, item: ItemView) => {
+    event.preventDefault();
+    const state = useStore.getState();
+    if (state.importing || state.updatingMarks || state.scanning) return;
+    const ids = state.highlighted.has(item.id)
+      ? visibleIds.filter((id) => state.highlighted.has(id))
+      : [item.id];
+    if (!state.highlighted.has(item.id)) state.highlight(item.id, "single", visibleIds);
+    setMenu({ x: event.clientX, y: event.clientY, gen: state.gen, ids });
+  }, [visibleIds]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const element = menuRef.current;
+    if (element) {
+      element.style.left = `${Math.max(0, Math.min(menu.x, window.innerWidth - element.offsetWidth))}px`;
+      element.style.top = `${Math.max(0, Math.min(menu.y, window.innerHeight - element.offsetHeight))}px`;
+      element.querySelector("button")?.focus();
+    }
+    const dismiss = (event: PointerEvent) => {
+      if (!element?.contains(event.target as Node)) setMenu(null);
+    };
+    window.addEventListener("pointerdown", dismiss);
+    return () => window.removeEventListener("pointerdown", dismiss);
+  }, [menu]);
+
+  const updateMarks = async (marked: boolean) => {
+    if (!menu || menu.gen !== gen) return;
+    const ids = menu.ids.filter((id) => items[id]?.files.some((file) => (file.status === "manually_imported") !== marked));
+    setMenu(null);
+    setMarkError(false);
+    useStore.setState({ updatingMarks: true });
+    try {
+      await api.setManualImported(gen, ids, marked);
+      if (marked && useStore.getState().gen === gen) {
+        useStore.setState((state) => {
+          const selected = new Set(state.selected);
+          for (const id of ids) selected.delete(id);
+          return { selected };
+        });
+      }
+    } catch (err) {
+      console.error("Failed to update imported marks:", err);
+      if (useStore.getState().gen === gen) setMarkError(true);
+    } finally {
+      useStore.setState({ updatingMarks: false });
+    }
+  };
 
   const counts = useMemo(() => {
     let fresh = 0;
@@ -62,7 +121,7 @@ export default function PhotoGrid() {
     let checking = 0;
     for (const i of items) {
       if (i.status === "new") fresh++;
-      else if (i.status === "duplicate" || i.status === "in_destination" || i.status === "in_immich" || i.status === "deleted") dupes++;
+      else if (i.status === "manually_imported" || i.status === "duplicate" || i.status === "in_destination" || i.status === "in_immich" || i.status === "deleted") dupes++;
       else checking++;
     }
     return { fresh, dupes, checking };
@@ -219,6 +278,23 @@ export default function PhotoGrid() {
         />
       </header>
 
+      {updatingMarks && <p role="status" className="px-4 py-1 text-xs">{labels.saving}</p>}
+      {markError && <p role="alert" className="px-4 py-1 text-xs text-danger">{labels.error}</p>}
+      {menu?.gen === gen && (
+        <div ref={menuRef} className="fixed z-50 flex flex-col rounded-md border border-border-color bg-surface p-1 text-xs shadow-lg"
+          onKeyDown={(e) => {
+            if (e.code === "Escape") {
+              e.stopPropagation();
+              setMenu(null);
+            }
+          }}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setMenu(null); }}>
+          {menu.ids.some((id) => items[id]?.files.some((file) => file.status !== "manually_imported")) &&
+            <button className="rounded px-3 py-2 text-start hover:bg-card-active" onClick={() => void updateMarks(true)}>{labels.mark}</button>}
+          {menu.ids.some((id) => items[id]?.files.some((file) => file.status === "manually_imported")) &&
+            <button className="rounded px-3 py-2 text-start hover:bg-card-active" onClick={() => void updateMarks(false)}>{labels.clear}</button>}
+        </div>
+      )}
       {source && <Breadcrumb source={source} volumes={volumes} count={visible.length} />}
       <div
         ref={scrollRef}
@@ -246,7 +322,7 @@ export default function PhotoGrid() {
                 style={{ top: row.start + pad, left: pad, gap: GAP, height: cell + LABEL_H }}
               >
                 {visible.slice(row.index * cols, row.index * cols + cols).map((item) => (
-                  <PhotoTile key={`${gen}-${item.id}`} item={item} size={cell} visibleIds={visibleIds} />
+                  <PhotoTile key={`${gen}-${item.id}`} item={item} size={cell} visibleIds={visibleIds} onContextMenu={openMarkMenu} />
                 ))}
               </div>
             ))}

@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "close_source",
     "set_visible",
     "get_settings",
+    "set_manual_imported",
     "save_settings",
     "set_dedupe_config",
     "rebuild_dest_index",

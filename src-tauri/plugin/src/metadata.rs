@@ -71,6 +71,10 @@ pub struct PhotoMeta {
     pub serial: Option<String>,
     pub image_number: Option<u32>,
     pub orientation: Option<u16>,
+    pub lens: Option<String>,
+    pub focal_length: Option<String>,
+    pub aperture: Option<String>,
+    pub shutter_speed: Option<String>,
     /// Videos only.
     pub duration_secs: Option<f64>,
     pub width: Option<u32>,
@@ -109,6 +113,48 @@ fn non_empty(s: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
+/// Format focal length as filename-safe string (e.g. `50mm`, `24.5mm`).
+pub fn format_focal_length(mm: f64) -> Option<String> {
+    if !(mm > 0.0 && mm.is_finite()) {
+        return None;
+    }
+    if (mm - mm.round()).abs() < 0.05 {
+        Some(format!("{:.0}mm", mm.round()))
+    } else {
+        Some(format!("{mm:.1}mm"))
+    }
+}
+
+/// Format aperture as filename-safe string (e.g. `f8`, `f2.8`).
+pub fn format_aperture(fnum: f64) -> Option<String> {
+    if !(fnum > 0.0 && fnum.is_finite()) {
+        return None;
+    }
+    let s = format!("{fnum:.1}");
+    let s = s.strip_suffix(".0").unwrap_or(&s);
+    Some(format!("f{s}"))
+}
+
+/// Format shutter speed as filename-safe string (e.g. `1-250s`, `2s`, `1.5s`).
+pub fn format_shutter_speed(num: u32, den: u32) -> Option<String> {
+    if num == 0 || den == 0 {
+        return None;
+    }
+    if num < den {
+        let denom = (den as f64 / num as f64).round().max(1.0) as u32;
+        Some(format!("1-{denom}s"))
+    } else {
+        let secs = num as f64 / den as f64;
+        if (secs - secs.round()).abs() < 0.05 {
+            Some(format!("{}s", secs.round() as u32))
+        } else {
+            let s = format!("{secs:.1}");
+            let s = s.strip_suffix(".0").unwrap_or(&s);
+            Some(format!("{s}s"))
+        }
+    }
+}
+
 /// Read metadata from a buffer holding (a prefix of) the file.
 pub fn read_meta(buf: &[u8], kind: Kind) -> PhotoMeta {
     let mut meta = PhotoMeta::default();
@@ -117,15 +163,24 @@ pub fn read_meta(buf: &[u8], kind: Kind) -> PhotoMeta {
             meta = m;
         }
     }
-    if meta.capture.is_none() {
+    if meta.capture.is_none()
+        || meta.lens.is_none()
+        || meta.focal_length.is_none()
+        || meta.aperture.is_none()
+        || meta.shutter_speed.is_none()
+    {
         if let Some(m) = read_kamadak(buf) {
-            // Keep any identity fields rawler already found.
-            meta.capture = m.capture;
+            // Keep any fields rawler already found.
+            meta.capture = meta.capture.or(m.capture);
             meta.make = meta.make.or(m.make);
             meta.model = meta.model.or(m.model);
             meta.serial = meta.serial.or(m.serial);
             meta.image_number = meta.image_number.or(m.image_number);
             meta.orientation = meta.orientation.or(m.orientation);
+            meta.lens = meta.lens.or(m.lens);
+            meta.focal_length = meta.focal_length.or(m.focal_length);
+            meta.aperture = meta.aperture.or(m.aperture);
+            meta.shutter_speed = meta.shutter_speed.or(m.shutter_speed);
         }
     }
     meta
@@ -151,6 +206,18 @@ fn read_rawler(buf: &[u8]) -> Option<PhotoMeta> {
             serial: e.serial_number.as_deref().and_then(non_empty),
             image_number: e.image_number,
             orientation: e.orientation,
+            lens: e.lens_model.as_deref().and_then(non_empty),
+            focal_length: e
+                .focal_length
+                .filter(|r| r.d > 0)
+                .and_then(|r| format_focal_length(r.n as f64 / r.d as f64)),
+            aperture: e
+                .fnumber
+                .filter(|r| r.d > 0)
+                .and_then(|r| format_aperture(r.n as f64 / r.d as f64)),
+            shutter_speed: e
+                .exposure_time
+                .and_then(|r| format_shutter_speed(r.n, r.d)),
             ..Default::default()
         })
     }))
@@ -173,6 +240,12 @@ fn read_kamadak(buf: &[u8]) -> Option<PhotoMeta> {
         }
     };
     let uint = |tag: Tag| ex.get_field(tag, In::PRIMARY).and_then(|f| f.value.get_uint(0));
+    let rational = |tag: Tag| -> Option<(u32, u32)> {
+        match &ex.get_field(tag, In::PRIMARY)?.value {
+            Value::Rational(v) => v.first().map(|r| (r.num, r.denom)),
+            _ => None,
+        }
+    };
     Some(PhotoMeta {
         capture: string(Tag::DateTimeOriginal)
             .or_else(|| string(Tag::DateTimeDigitized))
@@ -183,6 +256,14 @@ fn read_kamadak(buf: &[u8]) -> Option<PhotoMeta> {
         serial: string(Tag::BodySerialNumber),
         image_number: ex.get_field(Tag(exif::Context::Tiff, 0x9211), In::PRIMARY).and_then(|f| f.value.get_uint(0)),
         orientation: uint(Tag::Orientation).map(|v| v as u16),
+        lens: string(Tag::LensModel),
+        focal_length: rational(Tag::FocalLength)
+            .filter(|&(_, d)| d > 0)
+            .and_then(|(n, d)| format_focal_length(n as f64 / d as f64)),
+        aperture: rational(Tag::FNumber)
+            .filter(|&(_, d)| d > 0)
+            .and_then(|(n, d)| format_aperture(n as f64 / d as f64)),
+        shutter_speed: rational(Tag::ExposureTime).and_then(|(n, d)| format_shutter_speed(n, d)),
         ..Default::default()
     })
 }
@@ -240,5 +321,30 @@ mod tests {
         assert_eq!(kind_for_ext("MOV"), Some(Kind::Video));
         assert_eq!(kind_for_ext("thm"), Some(Kind::Sidecar));
         assert_eq!(kind_for_ext("xmp"), None);
+    }
+
+    #[test]
+    fn formats_exif_fields() {
+        assert_eq!(format_focal_length(50.0).as_deref(), Some("50mm"));
+        assert_eq!(format_focal_length(50.02).as_deref(), Some("50mm"));
+        assert_eq!(format_focal_length(24.5).as_deref(), Some("24.5mm"));
+        assert_eq!(format_focal_length(0.0), None);
+        assert_eq!(format_focal_length(-10.0), None);
+        assert_eq!(format_focal_length(f64::NAN), None);
+
+        assert_eq!(format_aperture(8.0).as_deref(), Some("f8"));
+        assert_eq!(format_aperture(2.8).as_deref(), Some("f2.8"));
+        assert_eq!(format_aperture(1.4).as_deref(), Some("f1.4"));
+        assert_eq!(format_aperture(0.0), None);
+        assert_eq!(format_aperture(f64::INFINITY), None);
+
+        assert_eq!(format_shutter_speed(1, 250).as_deref(), Some("1-250s"));
+        assert_eq!(format_shutter_speed(10, 2500).as_deref(), Some("1-250s"));
+        assert_eq!(format_shutter_speed(2, 1).as_deref(), Some("2s"));
+        assert_eq!(format_shutter_speed(1, 1).as_deref(), Some("1s"));
+        assert_eq!(format_shutter_speed(5, 2).as_deref(), Some("2.5s"));
+        assert_eq!(format_shutter_speed(20, 10).as_deref(), Some("2s"));
+        assert_eq!(format_shutter_speed(0, 250), None);
+        assert_eq!(format_shutter_speed(1, 0), None);
     }
 }

@@ -15,6 +15,7 @@ permissions = [
   "allow-close-source",
   "allow-set-visible",
   "allow-get-settings",
+  "allow-set-manual-imported",
   "allow-save-settings",
   "allow-set-dedupe-config",
   "allow-rebuild-dest-index",

@@ -68,7 +68,7 @@ fn import_real_photos() {
     let summary = import::run(
         catalog.clone(),
         s.clone(),
-        ImportOpts { dest_root: lib_s.clone(), folder_tpl: "{YYYY}/{MMMM}".into(), name_tpl: "{original}".into(), item_ids: ids, paranoid: true },
+        ImportOpts { dest_root: lib_s.clone(), folder_tpl: "{YYYY}/{MMMM}".into(), name_tpl: "{original}".into(), item_ids: ids, paranoid: true, backup_root: None },
         Arc::new(AtomicBool::new(false)),
     );
     let secs = t.elapsed().as_secs_f64();

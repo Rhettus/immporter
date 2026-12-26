@@ -16,7 +16,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use parking_lot::RwLock;
 
-use crate::catalog::{Catalog, DestRow, LocalMatches, MatchKey, NewImported};
+use crate::catalog::{Catalog, DestRow, LocalMatches, ManualMetaRow, MatchKey, NewImported};
 use crate::immich::{self, ImmichSettings};
 use crate::metadata::{self, PhotoMeta};
 use crate::readonly;
@@ -36,6 +36,16 @@ pub struct DedupeCfg {
 pub enum Candidate {
     Catalog { hash: String, dest_path: String },
     Dest(DestRow),
+    Manual(String),
+}
+
+enum FileCandidates {
+    Manual,
+    Verify(Vec<Candidate>),
+}
+
+fn manual_meta_matches(f: &SourceFile, meta: &PhotoMeta, row: &ManualMetaRow) -> bool {
+    row.matches(meta, f.mtime)
 }
 
 pub struct VerifyJob {
@@ -150,6 +160,11 @@ impl Deduper {
                 model: metas[0].model.as_deref(),
                 original: &item.files[0].stem,
                 seq: 1,
+                counter: 1,
+                lens: metas[0].lens.as_deref(),
+                focal_length: metas[0].focal_length.as_deref(),
+                aperture: metas[0].aperture.as_deref(),
+                shutter_speed: metas[0].shutter_speed.as_deref(),
             }));
             keys.extend(item.files.iter().map(|file| MatchKey {
                 name: &file.name,
@@ -173,7 +188,7 @@ impl Deduper {
         }
     }
 
-    fn publish_candidates(&self, s: &Arc<Session>, idx: usize, eval_gen: u64, all_cands: Vec<Vec<Candidate>>) {
+    fn publish_candidates(&self, s: &Arc<Session>, idx: usize, eval_gen: u64, all_cands: Vec<FileCandidates>) {
         let mut jobs = Vec::new();
         let mut immich_jobs = Vec::new();
         let new_status = self.new_status(s);
@@ -182,18 +197,24 @@ impl Deduper {
             if st.eval_gen != eval_gen {
                 return; // a newer evaluation is running
             }
-            for (fi, cands) in all_cands.into_iter().enumerate() {
+            for (fi, entry) in all_cands.into_iter().enumerate() {
                 let fs = &mut st.files[fi];
                 fs.existing = None;
                 fs.immich = None;
-                if cands.is_empty() {
-                    fs.status = Some(new_status);
-                    if new_status == FileStatus::CheckingImmich {
-                        immich_jobs.push(ImmichJob { item: idx, file: fi, eval_gen });
+                match entry {
+                    FileCandidates::Manual => {
+                        fs.status = Some(FileStatus::ManuallyImported);
                     }
-                } else {
-                    fs.status = Some(FileStatus::Checking);
-                    jobs.push(VerifyJob { item: idx, file: fi, eval_gen, cands });
+                    FileCandidates::Verify(cands) if cands.is_empty() => {
+                        fs.status = Some(new_status);
+                        if new_status == FileStatus::CheckingImmich {
+                            immich_jobs.push(ImmichJob { item: idx, file: fi, eval_gen });
+                        }
+                    }
+                    FileCandidates::Verify(cands) => {
+                        fs.status = Some(FileStatus::Checking);
+                        jobs.push(VerifyJob { item: idx, file: fi, eval_gen, cands });
+                    }
                 }
             }
         }
@@ -206,8 +227,11 @@ impl Deduper {
         s.mark_dirty(idx as u32);
     }
 
-    fn candidates(f: &SourceFile, meta: &PhotoMeta, matches: LocalMatches) -> Vec<Candidate> {
-        let mut cands = Vec::new();
+    fn candidates(f: &SourceFile, meta: &PhotoMeta, matches: LocalMatches) -> FileCandidates {
+        if matches.manual_files.iter().any(|row| manual_meta_matches(f, meta, row)) {
+            return FileCandidates::Manual;
+        }
+        let mut cands: Vec<_> = matches.manual_hashes.into_iter().map(Candidate::Manual).collect();
         let mut rows = matches.same_name;
         for (row, dest) in matches.imported {
             let other = PhotoMeta {
@@ -234,7 +258,7 @@ impl Deduper {
                 cands.push(Candidate::Dest(row));
             }
         }
-        cands
+        FileCandidates::Verify(cands)
     }
 
     pub fn evaluate_all(&self, s: &Arc<Session>) {
@@ -284,6 +308,7 @@ impl Deduper {
             Some(h) => h,
             None => {
                 let check_immich = self.immich.read().is_some();
+                let stamp = f.hash_stamp();
                 let hash = if check_immich {
                     readonly::hash_file_both(&f.path, false).map(|(h, sha1, n)| (h, Some(sha1), n))
                 } else {
@@ -291,8 +316,10 @@ impl Deduper {
                 };
                 match hash {
                     Ok((h, sha1, n)) if n == f.size => {
+                        let stamp = stamp.filter(|&before| f.hash_stamp() == Some(before));
                         let mut st = s.state[job.item].lock();
                         st.files[job.file].hash = Some(h.clone());
+                        st.files[job.file].hash_stamp = stamp;
                         if sha1.is_some() {
                             st.files[job.file].sha1 = sha1;
                         }
@@ -306,9 +333,14 @@ impl Deduper {
                 }
             }
         };
+        if job.cands.iter().any(|candidate| matches!(candidate, Candidate::Manual(hash) if hash == &src_hash)) {
+            self.set(s, &job, FileStatus::ManuallyImported, None);
+            return;
+        }
         let mut result = (FileStatus::New, None);
         for c in &job.cands {
             match c {
+                Candidate::Manual(_) => {}
                 Candidate::Dest(row) => {
                     // A current hash settles the comparison without opening the library file.
                     // On a cache miss, cheap EXIF rejection can avoid hashing a different shot.
@@ -382,6 +414,11 @@ impl Deduper {
             model: meta.model.as_deref(),
             original: &it.files[0].stem,
             seq: 1,
+            counter: 1,
+            lens: meta.lens.as_deref(),
+            focal_length: meta.focal_length.as_deref(),
+            aperture: meta.aperture.as_deref(),
+            shutter_speed: meta.shutter_speed.as_deref(),
         };
         let rel = template::plan(&cfg.folder_tpl, &cfg.name_tpl, &ctx, &it.files[file].ext);
         Some(rel.to_string_lossy().replace('\\', "/"))
@@ -507,12 +544,15 @@ impl Deduper {
                 if let Some(h) = s.state[j.item].lock().files[j.file].sha1.clone() {
                     return Some(h);
                 }
+                let stamp = f.hash_stamp();
                 let (b3, sha1, n) = readonly::hash_file_both(&f.path, false).ok()?;
                 if n != f.size {
                     return None;
                 }
+                let stamp = stamp.filter(|&before| f.hash_stamp() == Some(before));
                 let mut st = s.state[j.item].lock();
                 st.files[j.file].hash = Some(b3);
+                st.files[j.file].hash_stamp = stamp;
                 st.files[j.file].sha1 = Some(sha1.clone());
                 Some(sha1)
             };
@@ -582,6 +622,83 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("did not settle");
+    }
+
+    #[test]
+    fn manual_marks_match_contents_after_rename_and_can_be_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.sqlite");
+        let card = dir.path().join("card");
+        std::fs::create_dir(&card).unwrap();
+        let files = [(4, blake3::hash(b"shot").to_hex().to_string())];
+        Catalog::open(&db).unwrap().set_manual_imports(&files, true).unwrap();
+        std::fs::write(card.join("A-renamed.ORF"), b"shot").unwrap();
+        std::fs::write(card.join("B-different.ORF"), b"shOt").unwrap();
+
+        let catalog = Arc::new(Catalog::open(&db).unwrap());
+        let deduper = Arc::new(Deduper::new(catalog.clone(), DedupeCfg::default()));
+        let session = Session::new(
+            "card".into(), card.clone(), scan::pair(scan::walk(&card, "card")),
+            Arc::new(|_, _| {}),
+        );
+        deduper.start_verifier(&session);
+        let thumbs = Arc::new(ThumbCache::new(dir.path().join("thumbs")).unwrap());
+        let worker = deduper.clone();
+        scan::start_workers(&session, thumbs, Arc::new(move |s, ids| worker.evaluate_items(s, ids)));
+        let statuses = settle(&session);
+        for (item, status) in session.items.iter().zip(statuses) {
+            assert_eq!(status, if item.files[0].name == "A-renamed.ORF" {
+                FileStatus::ManuallyImported
+            } else {
+                FileStatus::New
+            });
+        }
+        catalog.set_manual_imports(&files, false).unwrap();
+        deduper.evaluate_all(&session);
+        assert_eq!(settle(&session), vec![FileStatus::New; 2]);
+        session.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[test]
+    fn manual_marks_match_without_hashing_source_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = dir.path().join("card");
+        std::fs::create_dir(&card).unwrap();
+        std::fs::write(card.join("P1.ORF"), b"shot").unwrap();
+
+        let groups = scan::pair(scan::walk(&card, "card"));
+        let file = &groups[0][0];
+        let mark = crate::catalog::ManualFileKey {
+            orig_name: &file.name,
+            size: file.size,
+            meta: &PhotoMeta::default(),
+            mtime: file.mtime,
+        };
+
+        let catalog = Arc::new(Catalog::open_in_memory().unwrap());
+        catalog.set_manual_import_files(&[mark], true).unwrap();
+
+        let deduper = Arc::new(Deduper::new(catalog.clone(), DedupeCfg::default()));
+        let session = Session::new("card".into(), card, groups, Arc::new(|_, _| {}));
+        deduper.start_verifier(&session);
+        let thumbs = Arc::new(ThumbCache::new(dir.path().join("thumbs")).unwrap());
+        let worker = deduper.clone();
+        scan::start_workers(&session, thumbs, Arc::new(move |s, ids| worker.evaluate_items(s, ids)));
+
+        assert_eq!(settle(&session), vec![FileStatus::ManuallyImported]);
+        assert!(session.state[0].lock().files[0].hash.is_none());
+
+        let file = &session.items[0].files[0];
+        let meta = session.state[0].lock().files[0].meta.clone().unwrap_or_default();
+        catalog
+            .set_manual_import_files(
+                &[crate::catalog::ManualFileKey { orig_name: &file.name, size: file.size, meta: &meta, mtime: file.mtime }],
+                false,
+            )
+            .unwrap();
+        deduper.evaluate_all(&session);
+        assert_eq!(settle(&session), vec![FileStatus::New]);
+        session.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Files already in the destination are recognised with an empty catalog,

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { CardSim, ChevronRight, Folder, FolderOpen, HardDrive } from "lucide-react";
+import { useContext, useEffect, useState } from "react";
+import { Camera, CardSim, ChevronRight, Folder, FolderOpen, HardDrive } from "lucide-react";
 import { api, FolderEntry, formatBytes, Volume } from "../api";
+import { ImportLabelsContext } from "../importLabels";
 import { useStore } from "../store";
 
 export default function VolumeList() {
@@ -8,6 +9,8 @@ export default function VolumeList() {
   const source = useStore((s) => s.source);
   const openSource = useStore((s) => s.openSource);
   const importing = useStore((s) => s.importing);
+  const updatingMarks = useStore((s) => s.updatingMarks);
+  const busy = importing || updatingMarks;
   const includeSubfolders = useStore((s) => s.settings.includeSubfolders);
   const skipRejected = useStore((s) => s.settings.skipRejected);
   const includeVideos = useStore((s) => s.settings.includeVideos);
@@ -30,7 +33,7 @@ export default function VolumeList() {
           <p className="px-2 py-3 text-text-secondary">Insert an SD card or connect a camera.</p>
         )}
         {volumes.map((v) => (
-          <VolumeNode key={v.mountPoint} volume={v} disabled={importing} />
+          <VolumeNode key={v.mountPoint} volume={v} disabled={busy} />
         ))}
         {source && !onAnyVolume && (
           <div className="flex items-start gap-3 rounded-md bg-card-active px-3 py-2.5">
@@ -44,26 +47,26 @@ export default function VolumeList() {
           label="Include subfolders"
           title="When a folder is picked, also show photos in the folders inside it. Picking a whole card always includes everything."
           checked={includeSubfolders}
-          disabled={importing}
+          disabled={busy}
           onChange={(v) => update({ includeSubfolders: v })}
         />
         <Check
           label="Include videos"
           title="Show and import video clips (MOV, MP4, MTS, AVI), including Sony's PRIVATE/M4ROOT folder."
           checked={includeVideos}
-          disabled={importing}
+          disabled={busy}
           onChange={(v) => update({ includeVideos: v })}
         />
         <Check
           label="Skip _Rejected folders"
           title="Leave out FastRawViewer's _Rejected folders. Picking _Rejected itself still shows its photos."
           checked={skipRejected}
-          disabled={importing}
+          disabled={busy}
           onChange={(v) => update({ skipRejected: v })}
         />
         <button
           onClick={chooseFolder}
-          disabled={importing}
+          disabled={busy}
           className="flex w-full items-center justify-center gap-2 rounded-md border border-border-color bg-surface px-3 py-2 text-text-secondary transition-colors hover:bg-card-active hover:text-text-primary disabled:opacity-50"
         >
           <FolderOpen size={15} /> Choose folder…
@@ -76,11 +79,19 @@ export default function VolumeList() {
 function VolumeNode({ volume: v, disabled }: { volume: Volume; disabled: boolean }) {
   const source = useStore((s) => s.source);
   const openSource = useStore((s) => s.openSource);
-  // A card opens with its folders showing (see AutoOpen).
-  const [expanded, setExpanded] = useState(v.hasDcim || v.removable);
+  const labels = useContext(ImportLabelsContext);
+  const isGphoto2 = v.fileSystem === "gphoto2";
+  const isCamera = Boolean(v.isCamera) || isGphoto2;
+  const isCard = v.hasDcim || v.removable;
+  // Keep card trees expanded; wait for the user to expand slow gPhoto2 PTP cameras.
+  const [expanded, setExpanded] = useState(isCard && !isGphoto2);
   const active = v.mountPoint === source;
-  const Icon = v.hasDcim || v.removable ? CardSim : HardDrive;
-  const used = v.total > 0 ? 1 - v.available / v.total : 0;
+  const Icon = isCamera ? Camera : isCard ? CardSim : HardDrive;
+  const used = v.total > 0 ? Math.max(0, Math.min(1, 1 - v.available / v.total)) : 0;
+  const isUsbAddr = /^\d+,\d+$/.test(v.name);
+  const hasCameraName = isCamera && v.name.length > 0 && !isUsbAddr;
+  const title = isCamera ? (hasCameraName ? v.name : labels.usbCamera) : v.name;
+  const cameraSubtitle = hasCameraName ? labels.usbCamera : v.name;
 
   return (
     <div>
@@ -93,14 +104,22 @@ function VolumeNode({ volume: v, disabled }: { volume: Volume; disabled: boolean
         <button className="flex min-w-0 flex-1 items-start gap-2.5 text-left" onClick={() => openSource(v.mountPoint)}>
           <Icon size={18} className={`mt-0.5 shrink-0 ${active ? "text-accent" : "text-text-secondary"}`} />
           <div className="min-w-0 flex-1">
-            <div className="truncate font-medium">{v.name}</div>
-            <div className="mt-0.5 text-[11px] text-text-secondary">
-              {formatBytes(v.total - v.available)} of {formatBytes(v.total)}
-              {v.hasDcim && " · DCIM"}
-            </div>
-            <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-bg-primary">
-              <div className="h-full rounded-full bg-text-secondary/60" style={{ width: `${used * 100}%` }} />
-            </div>
+            <div className="truncate font-medium" title={isCamera ? title : undefined}>{title}</div>
+            {v.total > 0 || !isCamera ? (
+              <>
+                <div className="mt-0.5 text-[11px] text-text-secondary">
+                  {formatBytes(v.total - v.available)} of {formatBytes(v.total)}
+                  {v.hasDcim && " · DCIM"}
+                </div>
+                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-bg-primary">
+                  <div className="h-full rounded-full bg-text-secondary/60" style={{ width: `${used * 100}%` }} />
+                </div>
+              </>
+            ) : (
+              cameraSubtitle && (
+                <div className="truncate text-[11px] text-text-secondary" title={cameraSubtitle}>{cameraSubtitle}</div>
+              )
+            )}
           </div>
         </button>
       </div>

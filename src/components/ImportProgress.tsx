@@ -1,6 +1,8 @@
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { CheckCircle2, CircleAlert, FolderOpen, X } from "lucide-react";
+import { useContext } from "react";
 import { api, formatBytes, formatDuration } from "../api";
+import { ImportLabelsContext } from "../importLabels";
 import { useStore } from "../store";
 import { Overlay } from "./ui";
 
@@ -14,6 +16,8 @@ export default function ImportProgressDialog() {
   const destRoot = useStore((s) => s.settings.destRoot);
   const startImport = useStore((s) => s.startImport);
   const dismiss = useStore((s) => s.dismissSummary);
+  const labels = useContext(ImportLabelsContext);
+  const backupFailures = useStore((s) => s.backupFailures);
 
   if (!importing && !summary) return null;
 
@@ -73,6 +77,21 @@ export default function ImportProgressDialog() {
         <Stat n={s.skipped} label="Skipped" />
         <Stat n={s.failed} label="Failed" danger={s.failed > 0} />
       </div>
+      {(s.backupCopied > 0 || s.backupFailed > 0) && (
+        <p className={`mt-3 text-[12px] ${s.backupFailed > 0 ? "text-danger" : "text-text-secondary"}`}>
+          {s.backupFailed > 0 ? labels.backupFailed(s.backupFailed) : labels.backupCopied(s.backupCopied)}
+        </p>
+      )}
+      {backupFailures.size > 0 && (
+        <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto rounded-md bg-bg-primary p-2 text-[12px]">
+          {[...backupFailures.entries()].map(([id, e]) => (
+            <li key={id}>
+              <span className="font-medium">{items[id]?.name}</span>
+              <span className="text-text-secondary"> — {labels.backupFailedFile}: {e}</span>
+            </li>
+          ))}
+        </ul>
+      )}
       {failed.length > 0 && (
         <ul className="mt-4 max-h-40 space-y-1 overflow-y-auto rounded-md bg-bg-primary p-2 text-[12px]">
           {failed.map(([id, o]) => (

@@ -13,7 +13,8 @@ export type FileStatus =
   | "deleted"
   | "duplicate"
   | "in_immich"
-  | "in_destination";
+  | "in_destination"
+  | "manually_imported";
 
 export interface ImmichMatch {
   assetId: string;
@@ -58,6 +59,7 @@ export interface Volume {
   removable: boolean;
   fileSystem: string;
   hasDcim: boolean;
+  isCamera?: boolean;
 }
 
 export type MediaKind = "raw" | "jpeg" | "other" | "video" | "sidecar";
@@ -127,6 +129,15 @@ export interface ImportFileEvent {
   outcome: Outcome;
 }
 
+export interface BackupFileEvent {
+  itemId: number;
+  file: string;
+  outcome:
+    | { kind: "copied"; dest: string }
+    | { kind: "already_present"; dest: string }
+    | { kind: "failed"; error: string };
+}
+
 export interface Summary {
   imported: number;
   alreadyPresent: number;
@@ -136,10 +147,19 @@ export interface Summary {
   bytes: number;
   seconds: number;
   cancelled: boolean;
+  /** Files in the backup folder after this import (0 when no backup was asked for). */
+  backupCopied: number;
+  /** Files whose backup copy failed; their main import is unaffected. */
+  backupFailed: number;
+  backupFailedItems: number[];
 }
 
 export interface Settings {
   destRoot: string | null;
+  /** Also copy each imported file to `backupRoot`. */
+  backupEnabled: boolean;
+  /** A folder granted like the destination. */
+  backupRoot: string | null;
   folderTpl: string;
   nameTpl: string;
   importDuplicates: boolean;
@@ -170,6 +190,8 @@ export interface FolderEntry {
 
 export const defaultSettings: Settings = {
   destRoot: null,
+  backupEnabled: false,
+  backupRoot: null,
   folderTpl: "{YYYY}/{MMMM}",
   nameTpl: "{original}",
   importDuplicates: false,
@@ -177,7 +199,7 @@ export const defaultSettings: Settings = {
   paranoid: true,
   tileSize: 180,
   hideDuplicates: false,
-  includeSubfolders: false,
+  includeSubfolders: true,
   skipRejected: true,
   includeVideos: true,
   sortBy: "capture",
@@ -200,6 +222,8 @@ export const api = {
   listFolders: (path: string) => invoke<FolderEntry[]>("list_folders", { path }),
   closeSource: () => invoke<void>("close_source"),
   setVisible: (gen: number, start: number, end: number) => invoke<void>("set_visible", { gen, start, end }),
+  setManualImported: (gen: number, ids: number[], marked: boolean) =>
+    invoke<void>("set_manual_imported", { gen, ids, marked }),
   getSettings: () => invoke<Partial<Settings> | null>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   setDedupeConfig: (destRoot: string | null, folderTpl: string, nameTpl: string) =>
@@ -207,7 +231,7 @@ export const api = {
   rebuildDestIndex: () => invoke<void>("rebuild_dest_index"),
   examplePath: (folderTpl: string, nameTpl: string, itemId: number | null) =>
     invoke<{ path: string; fromItem: boolean }>("example_path", { folderTpl, nameTpl, itemId }),
-  startImport: (opts: { destRoot: string; folderTpl: string; nameTpl: string; itemIds: number[]; paranoid: boolean }) =>
+  startImport: (opts: { destRoot: string; folderTpl: string; nameTpl: string; itemIds: number[]; paranoid: boolean; backupRoot?: string | null }) =>
     invoke<void>("start_import", { opts }),
   cancelImport: () => invoke<void>("cancel_import"),
   getImmichSettings: () => invoke<ImmichSettingsView>("get_immich_settings"),

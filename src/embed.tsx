@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { Shell } from "./App";
 import SettingsDialog from "./components/SettingsDialog";
 import { useStore } from "./store";
+import { defaultImportLabels, ImportLabelsContext, type ImportLabels } from "./importLabels";
 import type { Summary } from "./api";
 import "./embed.css";
 
@@ -18,8 +19,9 @@ export type ImportResult = {
   files: string[];
 };
 
-export function ImmporterView({ onOpenSettings, onImportDone, onShowImported }: {
+export function ImmporterView({ onOpenSettings, onImportDone, onShowImported, labels }: {
   /** Open the host's settings instead of the importer's own dialog. */
+  labels?: ImportLabels;
   onOpenSettings?: () => void;
   onImportDone?: (r: ImportResult) => void;
   /** Adds "Show in <host>" to the import summary. */
@@ -44,7 +46,9 @@ export function ImmporterView({ onOpenSettings, onImportDone, onShowImported }: 
   );
   return (
     <div className="immporter">
-      <Shell />
+      <ImportLabelsContext.Provider value={labels ?? defaultImportLabels}>
+        <Shell />
+      </ImportLabelsContext.Provider>
       {!onOpenSettings && <SettingsDialog />}
     </div>
   );
@@ -56,8 +60,8 @@ export const reloadImmich = () => useStore.getState().loadImmich();
 /** Refresh mounted volumes, folder tree and rescan the current source. */
 export const refreshImporter = () => useStore.getState().refreshSource();
 
-/** Whether an import is running, for a host that must not close the view. */
-export const useImporting = () => useStore((s) => s.importing);
+/** Whether an import or mark update is running, for a host that must not close the view. */
+export const useImporting = () => useStore((s) => s.importing || s.updatingMarks);
 
 export { api } from "./api";
 export type { ImmichSettings, ImmichSettingsView, ImmichTestResult } from "./api";

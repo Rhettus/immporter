@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { Cloud, CloudOff, Database, FolderInput, Loader2, RefreshCw, Settings } from "lucide-react";
 import { api, formatBytes } from "../api";
 import { useStore } from "../store";
+import { TokenPattern } from "./TokenPattern";
+import { ImportLabelsContext } from "../importLabels";
 import { Section, Toggle } from "./ui";
 
 const FOLDER_PRESETS = [
@@ -19,9 +21,13 @@ const NAME_PRESETS = [
   { label: "Date_Sequence", value: "{YYYY}-{MM}-{DD}_{seq}" },
 ];
 
-const TOKENS = "{YYYY} {YY} {MMMM} {MMM} {MM} {DD} {HH} {mm} {ss} {camera} {make} {original} {seq}";
+const TOKENS = ["filename", "datecaptured", "timecaptured", "year", "month", "day",
+  "camera", "lens", "focal_length", "aperture", "speed", "seq", "counter",
+  "YYYY", "YY", "MMMM", "MMM", "MM", "M", "DD", "D", "HH", "mm", "ss", "make", "original", "999", "9999"];
 
 export default function OptionsPanel() {
+  const labels = useContext(ImportLabelsContext);
+  const updatingMarks = useStore((s) => s.updatingMarks);
   const settings = useStore((s) => s.settings);
   const update = useStore((s) => s.updateSettings);
   const selected = useStore((s) => s.selected);
@@ -49,6 +55,13 @@ export default function OptionsPanel() {
     setDest(dir);
   };
 
+  const chooseBackup = async () => {
+    const dir = await api.pickDestination(settings.backupRoot ?? settings.destRoot);
+    if (!dir) return;
+    await refreshGranted();
+    update({ backupRoot: dir });
+  };
+
   const setDest = (dir: string) => update({ destRoot: dir });
 
   const selectedBytes = useMemo(() => {
@@ -65,7 +78,7 @@ export default function OptionsPanel() {
     for (const id of selected) if (items[id]?.status === "pending") n++;
     return n;
   }, [selected, items]);
-  const canImport = !!settings.destRoot && selected.size > 0 && !importing && pendingSelected === 0;
+  const canImport = !!settings.destRoot && (!settings.backupEnabled || !!settings.backupRoot) && selected.size > 0 && !importing && !updatingMarks && pendingSelected === 0;
   const sep = example.includes("\\") ? "\\" : "/";
 
   return (
@@ -98,6 +111,35 @@ export default function OptionsPanel() {
             </IconButton>
           </div>
           <DestStatus />
+          <Toggle
+            label={labels.backup}
+            hint={labels.backupHint}
+            checked={settings.backupEnabled}
+            onChange={(v) => update({ backupEnabled: v })}
+          />
+          {settings.backupEnabled && (
+            <div className="flex gap-2">
+              <select
+                aria-label={labels.backup}
+                className="min-w-0 flex-1 truncate rounded-md border border-border-color bg-surface ps-2 pe-7 py-1.5 text-text-primary outline-none focus:border-text-secondary"
+                value={settings.backupRoot ?? ""}
+                onChange={(e) => (e.target.value === "__browse" ? chooseBackup() : update({ backupRoot: e.target.value }))}
+              >
+                {!settings.backupRoot && <option value="">{labels.backupChoose}</option>}
+                {grantedDests
+                  .filter((d) => d !== settings.destRoot)
+                  .map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                <option value="__browse">Browse…</option>
+              </select>
+              <IconButton title={labels.backupBrowse} onClick={chooseBackup}>
+                <FolderInput size={15} />
+              </IconButton>
+            </div>
+          )}
         </Section>
 
         <Section title="Folder structure">
@@ -113,7 +155,7 @@ export default function OptionsPanel() {
             ))}
             <option value="__custom">Custom…</option>
           </select>
-          <TemplateInput value={settings.folderTpl} onChange={(v) => update({ folderTpl: v })} placeholder="{YYYY}/{MMMM}" />
+          <TemplateInput value={settings.folderTpl} onChange={(v) => update({ folderTpl: v })} placeholder="{YYYY}/{MMMM}" label={labels.folder} suggestionsLabel={labels.suggestions} />
         </Section>
 
         <Section title="File naming">
@@ -129,8 +171,7 @@ export default function OptionsPanel() {
             ))}
             <option value="__custom">Custom…</option>
           </select>
-          <TemplateInput value={settings.nameTpl} onChange={(v) => update({ nameTpl: v })} placeholder="{original}" />
-          <p className="text-[11px] leading-relaxed text-text-secondary">{TOKENS}</p>
+          <TemplateInput value={settings.nameTpl} onChange={(v) => update({ nameTpl: v })} placeholder="{original}" label={labels.filename} suggestionsLabel={labels.suggestions} />
         </Section>
 
         <div className="rounded-md bg-surface px-3 py-2.5">
@@ -258,15 +299,17 @@ function DestStatus() {
 }
 
 
-function TemplateInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
+function TemplateInput(props: Pick<React.ComponentProps<typeof TokenPattern>,
+  "value" | "onChange" | "placeholder" | "label" | "suggestionsLabel">) {
+  const labels = useContext(ImportLabelsContext);
   return (
-    <input
-      value={value}
-      placeholder={placeholder}
-      spellCheck={false}
-      onChange={(e) => onChange(e.target.value)}
-      className="w-full rounded-md border border-border-color bg-bg-primary px-2 py-1.5 font-mono text-[12px] outline-none focus:border-text-secondary"
-    />
+    <TokenPattern {...props} tokens={TOKENS} tokenNames={labels.tokenNames}
+      wrapperClass="relative"
+      inputClass="w-full rounded-md border border-border-color bg-bg-primary px-2 py-1.5 font-mono text-[12px]"
+      listClass="absolute z-20 max-h-56 w-full overflow-auto rounded-md border border-border-color bg-surface p-1 shadow-lg"
+      optionClass="flex cursor-pointer items-baseline justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-card-active aria-selected:bg-card-active"
+      codeClass="shrink-0"
+      descriptionClass="truncate text-[11px] text-text-secondary" />
   );
 }
 

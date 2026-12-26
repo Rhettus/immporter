@@ -41,6 +41,10 @@ pub struct AppState {
     /// Set once the volume watcher runs: it starts with the first listing,
     /// so an app embedding the importer does not poll until it is opened.
     watching: AtomicBool,
+    #[allow(dead_code)]
+    source_answering: Option<fn(&Path) -> bool>,
+    #[cfg(target_os = "linux")]
+    start_camera_monitor: Option<fn()>,
 }
 
 /// How an app embeds the importer.
@@ -53,6 +57,11 @@ pub struct Config {
     /// The keychain service an older version of the app kept the Immich key
     /// under (its identifier before a rename): the key moves across once.
     pub keychain_from: Option<String>,
+    /// A host drive availability check for manual import history updates.
+    pub source_answering: Option<fn(&Path) -> bool>,
+    /// Start the host camera monitor on the main thread when Import opens.
+    #[cfg(target_os = "linux")]
+    pub start_camera_monitor: Option<fn()>,
 }
 
 impl AppState {
@@ -81,11 +90,16 @@ fn dev_autoload_source() -> Option<String> {
 }
 
 #[tauri::command]
-fn list_volumes(app: AppHandle, state: State<'_, AppState>) -> Vec<volumes::Volume> {
+async fn list_volumes(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<volumes::Volume>, String> {
+    let volumes = tauri::async_runtime::spawn_blocking(volumes::list).await.map_err(|e| e.to_string())?;
     if !state.watching.swap(true, Ordering::SeqCst) {
-        spawn_volume_watcher(app);
+        #[cfg(target_os = "linux")]
+        if let Some(start) = state.start_camera_monitor {
+            app.run_on_main_thread(start).map_err(|err| err.to_string())?;
+        }
+        spawn_volume_watcher(app, volumes.clone());
     }
-    volumes::list()
+    Ok(volumes)
 }
 
 #[tauri::command]
@@ -117,7 +131,7 @@ async fn scan_source(
     } else {
         (
             vec![picked.clone()],
-            scan::WalkOpts { recursive: include_subfolders.unwrap_or(false), skip_rejected, include_videos },
+            scan::WalkOpts { recursive: include_subfolders.unwrap_or(true), skip_rejected, include_videos },
         )
     };
     let root = roots[0].clone();
@@ -160,6 +174,65 @@ fn set_visible(state: State<'_, AppState>, gen: u64, start: usize, end: usize) {
     if let Some(s) = state.current().filter(|s| s.gen == gen) {
         s.set_visible(start, end);
     }
+}
+
+#[tauri::command]
+async fn set_manual_imported(
+    state: State<'_, AppState>, gen: u64, ids: Vec<u32>, marked: bool,
+) -> Result<(), String> {
+    let session = state.current().filter(|session| session.gen == gen).ok_or("Source changed")?;
+    let catalog = state.catalog.clone();
+    let dedupe = state.dedupe.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut collected = Vec::new();
+        let mut cached_hashes = Vec::new();
+        let mut sizes = std::collections::HashSet::new();
+        for id in ids {
+            if session.is_cancelled() {
+                return Err("Source changed".to_string());
+            }
+            let idx = id as usize;
+            let item = session.items.get(idx).ok_or("Invalid photo selection")?;
+            let item_state = session.state[idx].lock();
+            for (file_idx, file) in item.files.iter().enumerate() {
+                let file_state = &item_state.files[file_idx];
+                let meta = file_state.meta.clone().unwrap_or_default();
+                if let Some(hash) = file_state.hash.clone() {
+                    cached_hashes.push((file.size, hash));
+                }
+                collected.push((idx, file_idx, meta));
+                sizes.insert(file.size);
+            }
+        }
+        if session.is_cancelled() {
+            return Err("Source changed".to_string());
+        }
+        let meta_keys: Vec<catalog::ManualFileKey<'_>> = collected
+            .iter()
+            .map(|(idx, file_idx, meta)| {
+                let file = &session.items[*idx].files[*file_idx];
+                catalog::ManualFileKey {
+                    orig_name: &file.name,
+                    size: file.size,
+                    meta,
+                    mtime: file.mtime,
+                }
+            })
+            .collect();
+        catalog.set_manual_import_files(&meta_keys, marked).map_err(|err| err.to_string())?;
+        if !marked && !cached_hashes.is_empty() {
+            catalog.set_manual_imports(&cached_hashes, false).map_err(|err| err.to_string())?;
+        }
+        let affected: Vec<_> = session.items.iter().enumerate()
+            .filter(|(_, item)| item.files.iter().any(|file| sizes.contains(&file.size)))
+            .map(|(idx, _)| idx)
+            .collect();
+        for batch in affected.chunks(scan::MATCH_BATCH) {
+            dedupe.evaluate_items(&session, batch);
+        }
+        session.flush();
+        Ok(())
+    }).await.map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -311,7 +384,23 @@ fn example_path(state: State<'_, AppState>, folder_tpl: String, name_tpl: String
     let (date, meta, stem, ext) = picked.unwrap_or_else(|| {
         (chrono::Local::now().naive_local(), Default::default(), "P1010001".into(), "ORF".into())
     });
-    let ctx = template::Ctx { date, make: meta.make.as_deref(), model: meta.model.as_deref(), original: &stem, seq: 1 };
+    let counter = state.catalog.next_counter().unwrap_or(1);
+    let lens = if from_item { meta.lens.as_deref() } else { Some("M.Zuiko 12-40mm F2.8") };
+    let focal_length = if from_item { meta.focal_length.as_deref() } else { Some("50mm") };
+    let aperture = if from_item { meta.aperture.as_deref() } else { Some("f2.8") };
+    let shutter_speed = if from_item { meta.shutter_speed.as_deref() } else { Some("1-250s") };
+    let ctx = template::Ctx {
+        date,
+        make: meta.make.as_deref(),
+        model: meta.model.as_deref(),
+        original: &stem,
+        seq: 1,
+        counter,
+        lens,
+        focal_length,
+        aperture,
+        shutter_speed,
+    };
     Example { path: template::plan(&folder_tpl, &name_tpl, &ctx, &ext).to_string_lossy().to_string(), from_item }
 }
 
@@ -549,6 +638,10 @@ fn start_import(app: AppHandle, state: State<'_, AppState>, mut opts: import::Im
     if dest_on_source(Path::new(&opts.dest_root), &session.mount)? {
         return Err("The destination is on the source card. The card is never written to.".into());
     }
+    if let Some(b) = opts.backup_root.clone() {
+        let checked = import::check_backup_root(|p| state.grants.lock().check_dest(p), &dest, &b, Some(&session.mount))?;
+        opts.backup_root = Some(checked.to_string_lossy().to_string());
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut slot = state.import_cancel.lock();
@@ -576,9 +669,8 @@ fn cancel_import(state: State<'_, AppState>) {
     }
 }
 
-fn spawn_volume_watcher(app: AppHandle) {
+fn spawn_volume_watcher(app: AppHandle, mut last: Vec<volumes::Volume>) {
     std::thread::spawn(move || {
-        let mut last = volumes::list();
         loop {
             std::thread::sleep(Duration::from_secs(2));
             let now = volumes::list();
@@ -665,6 +757,9 @@ pub fn init(config: Config) -> TauriPlugin<Wry> {
                 dest_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
                 import_cancel: Mutex::new(None),
                 watching: AtomicBool::new(false),
+                source_answering: config.source_answering,
+                #[cfg(target_os = "linux")]
+                start_camera_monitor: config.start_camera_monitor,
             });
             Ok(())
         })
@@ -681,6 +776,7 @@ pub fn init(config: Config) -> TauriPlugin<Wry> {
             close_source,
             set_visible,
             get_settings,
+            set_manual_imported,
             save_settings,
             set_dedupe_config,
             rebuild_dest_index,

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { api, DestIndexEvent, ImmichStatus, ImportFileEvent, ImportProgress, ItemView, on, Summary, Volume } from "./api";
+import { api, DestIndexEvent, ImmichStatus, BackupFileEvent, ImportFileEvent, ImportProgress, ItemView, on, Summary, Volume } from "./api";
 import { isOnVolume, useStore } from "./store";
 import VolumeList from "./components/VolumeList";
 import PhotoGrid from "./components/PhotoGrid";
@@ -25,8 +25,8 @@ export function Shell() {
         const wasVolume = src !== null && s().volumes.some((x) => isOnVolume(src, x.mountPoint));
         useStore.setState((st) => ({ volumes: v, refreshSeq: st.refreshSeq + 1 }));
         // The card was ejected (source is the card or a folder on it): drop the
-        // grid, unless an import is reporting on it.
-        if (src && wasVolume && !v.some((x) => isOnVolume(src, x.mountPoint)) && !s().importing) {
+        // grid, unless an import or manual mark update is running on it.
+        if (src && wasVolume && !v.some((x) => isOnVolume(src, x.mountPoint)) && !s().importing && !s().updatingMarks) {
           useStore.setState({
             source: null,
             sourceRoot: null,
@@ -46,12 +46,13 @@ export function Shell() {
       on<DestIndexEvent>("dest-index", (e) => s().setDestIndex(e)),
       on<ImportProgress>("import-progress", (p) => s().setProgress(p)),
       on<ImportFileEvent>("import-file", (e) => s().recordOutcome(e.itemId, e.outcome)),
+      on<BackupFileEvent>("import-backup", (e) => e.outcome.kind === "failed" && s().recordBackupFailure(e.itemId, e.outcome.error)),
       on<Summary>("import-done", (sm) => s().finishImport(sm)),
       on<ImmichStatus>("immich-status", (st) => s().setImmichStatus(st)),
     ];
     return () => {
       subs.forEach((p) => p.then((un) => un()));
-      if (!useStore.getState().importing) api.closeSource();
+      if (!useStore.getState().importing && !useStore.getState().updatingMarks) api.closeSource();
     };
   }, []);
 

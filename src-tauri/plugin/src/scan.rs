@@ -41,6 +41,16 @@ pub struct SourceFile {
     pub key: String,
 }
 
+impl SourceFile {
+    pub fn hash_stamp(&self) -> Option<SystemTime> {
+        let metadata = self.path.metadata().ok()?;
+        if metadata.len() != self.size {
+            return None;
+        }
+        metadata.modified().ok()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileStatus {
@@ -61,6 +71,7 @@ pub enum FileStatus {
     InImmich,
     /// Verified (by hash) as already present in the destination folder.
     InDestination,
+    ManuallyImported,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -68,6 +79,8 @@ pub struct FileState {
     pub meta: Option<PhotoMeta>,
     /// BLAKE3 (hex) of the source, once it has been read in full.
     pub hash: Option<String>,
+    /// Modification time verified before and after hashing, if available.
+    pub hash_stamp: Option<SystemTime>,
     /// SHA-1 (base64) of the source, for Immich.
     pub sha1: Option<String>,
     pub immich: Option<ImmichMatch>,

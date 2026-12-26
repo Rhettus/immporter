@@ -1,13 +1,15 @@
-import { memo } from "react";
+import { memo, useContext, type MouseEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AlertTriangle, Check, CircleAlert, Clock, Cloud, Copy, Film, ImageOff, Loader2, Play, Trash2 } from "lucide-react";
 import { formatClipLength, ItemView, resolutionLabel, thumbUrl } from "../api";
+import { ImportLabelsContext } from "../importLabels";
 import { selectable, useStore } from "../store";
 
 interface Props {
   item: ItemView;
   size: number;
   visibleIds: number[];
+  onContextMenu: (event: MouseEvent<HTMLDivElement>, item: ItemView) => void;
 }
 
 /** Padding of the highlighted cell around the photo; the negative margin keeps the grid layout unchanged. */
@@ -19,7 +21,8 @@ function formatCapture(iso: string | null) {
   return d.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-function PhotoTile({ item, size, visibleIds }: Props) {
+function PhotoTile({ item, size, visibleIds, onContextMenu }: Props) {
+  const labels = useContext(ImportLabelsContext);
   const isSelected = useStore((s) => s.selected.has(item.id));
   const isHighlighted = useStore((s) => s.highlighted.has(item.id));
   const policy = useStore((s) => s.settings);
@@ -29,6 +32,7 @@ function PhotoTile({ item, size, visibleIds }: Props) {
   const immichUrl = useStore((s) => s.immich?.url);
   const canSelect = selectable(item, policy);
   const dimmed =
+    item.status === "manually_imported" ||
     item.status === "in_destination" ||
     item.status === "checking" ||
     item.status === "checking_immich" ||
@@ -68,6 +72,7 @@ function PhotoTile({ item, size, visibleIds }: Props) {
       }`}
       style={{ width: size + HL_PAD * 2, margin: -HL_PAD, padding: HL_PAD }}
       data-tile
+      onContextMenu={(e) => onContextMenu(e, item)}
       title={title}
       onClick={(e) =>
         highlight(item.id, e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "add" : "single", visibleIds)
@@ -117,6 +122,7 @@ function PhotoTile({ item, size, visibleIds }: Props) {
         )}
 
         <div className="absolute right-2 top-2 flex gap-1">
+          {item.status === "manually_imported" && <Badge icon={<Check size={11} />} text={labels.marked} />}
           {item.status === "in_destination" && <Badge icon={<Copy size={11} />} text="In library" />}
           {item.status === "duplicate" && <Badge icon={<Copy size={11} />} text="Imported" />}
           {item.status === "deleted" && <Badge icon={<Trash2 size={11} />} text="Deleted" />}

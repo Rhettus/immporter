@@ -40,8 +40,12 @@ interface State {
   grantedDests: string[];
   destIndex: DestIndexEvent | null;
   importing: boolean;
+  updatingMarks: boolean;
   progress: ImportProgress | null;
   outcomes: Map<number, { outcome: ItemOutcome; error?: string }>;
+  /** Items whose backup copy failed in the current import, with the reason. */
+  backupFailures: Map<number, string>;
+  recordBackupFailure: (itemId: number, error: string) => void;
   summary: Summary | null;
   importError: string | null;
   immich: ImmichSettings | null;
@@ -92,6 +96,7 @@ export type ImportPolicy = Pick<Settings, "importDuplicates" | "importDeleted">;
 /** May this status be imported at all under the policy? (in_destination never.) */
 function allowed(status: ItemView["status"], p: ImportPolicy): boolean {
   switch (status) {
+    case "manually_imported":
     case "in_destination":
       return false;
     case "duplicate":
@@ -161,8 +166,10 @@ export const useStore = create<State>((set, get) => ({
   grantedDests: [],
   destIndex: null,
   importing: false,
+  updatingMarks: false,
   progress: null,
   outcomes: new Map(),
+  backupFailures: new Map(),
   summary: null,
   importError: null,
   immich: null,
@@ -215,7 +222,18 @@ export const useStore = create<State>((set, get) => ({
     const v = await api.listVolumes();
     set((st) => ({ volumes: v, refreshSeq: st.refreshSeq + 1 }));
     const s = get();
-    if (!srcBefore || s.source !== srcBefore || s.importing) return;
+    if (!srcBefore) {
+      if (!s.source && !s.importing) {
+        const card = v.find((x) => x.hasDcim && x.fileSystem !== "gphoto2");
+        if (card) {
+          const sep = card.mountPoint.includes("\\") ? "\\" : "/";
+          const base = card.mountPoint.replace(/[\\/]+$/, "");
+          await get().openSource(`${base}${sep}DCIM`);
+        }
+      }
+      return;
+    }
+    if (s.source !== srcBefore || s.importing) return;
     const wasVolume = prevVolumes.some((x) => isOnVolume(srcBefore, x.mountPoint));
     const matchedVol = v
       .filter((x) => isOnVolume(srcBefore, x.mountPoint))
@@ -368,6 +386,7 @@ export const useStore = create<State>((set, get) => ({
     // the saved destination is only a hint: it stands if the backend granted it
     const grantedDests = await api.listGrantedDestinations().catch(() => [] as string[]);
     if (settings.destRoot && !grantedDests.includes(settings.destRoot)) settings.destRoot = null;
+    if (settings.backupRoot && !grantedDests.includes(settings.backupRoot)) settings.backupRoot = null;
     set({ settings, grantedDests, settingsLoaded: true });
     await api.setDedupeConfig(settings.destRoot, settings.folderTpl, settings.nameTpl).catch(() => {});
   },
@@ -384,21 +403,29 @@ export const useStore = create<State>((set, get) => ({
 
   startImport: async (ids) => {
     const s = get();
-    const { destRoot, folderTpl, nameTpl, paranoid } = s.settings;
-    if (!destRoot) return;
+    const { destRoot, folderTpl, nameTpl, paranoid, backupEnabled } = s.settings;
+    const backupRoot = backupEnabled ? s.settings.backupRoot : null;
+    if (backupEnabled && !backupRoot) return;
+    if (!destRoot || s.updatingMarks) return;
     const itemIds = ids ?? [...s.selected].sort((a, b) => a - b);
     if (itemIds.length === 0) return;
     const outcomes = new Map(s.outcomes);
     itemIds.forEach((i) => outcomes.delete(i));
-    set({ importing: true, progress: null, summary: null, importError: null, outcomes, importRoot: destRoot, importedDirs: {}, importedFiles: [] });
+    set({ importing: true, backupFailures: new Map(), progress: null, summary: null, importError: null, outcomes, importRoot: destRoot, importedDirs: {}, importedFiles: [] });
     try {
-      await api.startImport({ destRoot, folderTpl, nameTpl, itemIds, paranoid });
+      await api.startImport({ destRoot, folderTpl, nameTpl, itemIds, paranoid, backupRoot });
     } catch (e) {
       set({ importing: false, importError: String(e) });
     }
   },
 
   setProgress: (progress) => set({ progress }),
+
+  recordBackupFailure: (itemId, error) => {
+    const backupFailures = new Map(get().backupFailures);
+    if (!backupFailures.has(itemId)) backupFailures.set(itemId, error);
+    set({ backupFailures });
+  },
 
   recordOutcome: (itemId, outcome) => {
     const outcomes = new Map(get().outcomes);

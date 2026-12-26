@@ -37,8 +37,49 @@ pub(crate) struct MatchKey<'a> {
     pub planned: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ManualMetaRow {
+    pub capture: Option<NaiveDateTime>,
+    pub serial: Option<String>,
+    pub image_number: Option<u32>,
+    pub mtime: i64,
+}
+
+impl ManualMetaRow {
+    pub fn matches(&self, meta: &PhotoMeta, mtime: i64) -> bool {
+        fn compatible<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+        }
+        if meta.capture.is_some() && self.capture.is_some() {
+            let other = PhotoMeta {
+                capture: self.capture,
+                serial: self.serial.clone(),
+                image_number: self.image_number,
+                ..Default::default()
+            };
+            meta.same_shot(&other)
+        } else {
+            self.mtime == mtime
+                && compatible(&meta.serial, &self.serial)
+                && compatible(&meta.image_number, &self.image_number)
+        }
+    }
+}
+
+pub(crate) struct ManualFileKey<'a> {
+    pub orig_name: &'a str,
+    pub size: u64,
+    pub meta: &'a PhotoMeta,
+    pub mtime: i64,
+}
+
 pub(crate) struct LocalMatches {
     pub imported: Vec<(ImportedRow, Option<DestRow>)>,
+    pub manual_hashes: Vec<String>,
+    pub manual_files: Vec<ManualMetaRow>,
     pub same_name: Vec<DestRow>,
     pub planned: Option<DestRow>,
 }
@@ -68,6 +109,23 @@ CREATE TABLE IF NOT EXISTS imported (
 CREATE INDEX IF NOT EXISTS imported_name_size ON imported(orig_name, size);
 CREATE INDEX IF NOT EXISTS imported_hash ON imported(blake3);
 CREATE UNIQUE INDEX IF NOT EXISTS imported_unique ON imported(blake3, dest_path);
+
+CREATE TABLE IF NOT EXISTS manual_imports (
+    size INTEGER NOT NULL,
+    hash TEXT NOT NULL,
+    PRIMARY KEY (size, hash)
+);
+
+CREATE TABLE IF NOT EXISTS manual_import_files (
+    orig_name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    capture_ts TEXT NOT NULL DEFAULT '',
+    camera_serial TEXT NOT NULL DEFAULT '',
+    image_number INTEGER NOT NULL DEFAULT -1,
+    mtime INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (orig_name, size, capture_ts, camera_serial, image_number, mtime)
+);
+CREATE INDEX IF NOT EXISTS manual_import_files_name_size ON manual_import_files(orig_name, size);
 
 CREATE TABLE IF NOT EXISTS dest_files (
     path TEXT PRIMARY KEY,
@@ -139,6 +197,24 @@ impl Catalog {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    pub fn next_counter(&self) -> rusqlite::Result<u32> {
+        let raw: Option<String> = self
+            .conn
+            .lock()
+            .query_row("SELECT value FROM settings WHERE key = 'import_counter'", [], |r| r.get(0))
+            .optional()?;
+        Ok(raw
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&n| n >= 1)
+            .map(|n| ((n - 1) % 9999) + 1)
+            .unwrap_or(1))
+    }
+
+    pub fn set_next_counter(&self, next: u32) -> rusqlite::Result<()> {
+        let normalized = if next == 0 { 1 } else { ((next - 1) % 9999) + 1 };
+        self.set_setting("import_counter", &normalized.to_string())
     }
 
     // ---- imported -------------------------------------------------------
@@ -256,6 +332,85 @@ impl Catalog {
         stmt.query_row([path], Self::dest_row).optional().ok().flatten()
     }
 
+    fn parse_manual_meta_row(r: &rusqlite::Row, start: usize) -> rusqlite::Result<ManualMetaRow> {
+        let capture_ts: String = r.get(start)?;
+        let serial: String = r.get(start + 1)?;
+        let image_number: i64 = r.get(start + 2)?;
+        let mtime: i64 = r.get(start + 3)?;
+        Ok(ManualMetaRow {
+            capture: (!capture_ts.is_empty())
+                .then(|| NaiveDateTime::parse_from_str(&capture_ts, "%Y-%m-%d %H:%M:%S").ok())
+                .flatten(),
+            serial: (!serial.is_empty()).then_some(serial),
+            image_number: (image_number >= 0).then(|| u32::try_from(image_number).ok()).flatten(),
+            mtime,
+        })
+    }
+
+    pub(crate) fn set_manual_import_files(&self, files: &[ManualFileKey<'_>], marked: bool) -> rusqlite::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let transaction = conn.transaction()?;
+        if marked {
+            let mut stmt = transaction.prepare_cached(
+                "INSERT OR IGNORE INTO manual_import_files (orig_name, size, capture_ts, camera_serial, image_number, mtime)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for file in files {
+                let capture_ts = ts(&file.meta.capture).unwrap_or_default();
+                let serial = file.meta.serial.as_deref().unwrap_or("");
+                let image_number = file.meta.image_number.map(|n| n as i64).unwrap_or(-1);
+                stmt.execute(params![
+                    file.orig_name,
+                    file.size as i64,
+                    capture_ts,
+                    serial,
+                    image_number,
+                    file.mtime,
+                ])?;
+            }
+        } else {
+            let mut select = transaction.prepare_cached(
+                "SELECT rowid, capture_ts, camera_serial, image_number, mtime
+                 FROM manual_import_files WHERE orig_name = ?1 AND size = ?2",
+            )?;
+            let mut delete = transaction.prepare_cached("DELETE FROM manual_import_files WHERE rowid = ?1")?;
+            for file in files {
+                let rowids: Vec<i64> = select
+                    .query_map(params![file.orig_name, file.size as i64], |r| {
+                        Ok((r.get::<_, i64>(0)?, Self::parse_manual_meta_row(r, 1)?))
+                    })?
+                    .filter_map(Result::ok)
+                    .filter(|(_, row)| row.matches(file.meta, file.mtime))
+                    .map(|(rowid, _)| rowid)
+                    .collect();
+                for rowid in rowids {
+                    delete.execute([rowid])?;
+                }
+            }
+        }
+        transaction.commit()
+    }
+
+    pub(crate) fn set_manual_imports(&self, files: &[(u64, String)], marked: bool) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock();
+        let transaction = conn.transaction()?;
+        let sql = if marked {
+            "INSERT OR IGNORE INTO manual_imports (size, hash) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM manual_imports WHERE size = ?1 AND hash = ?2"
+        };
+        {
+            let mut statement = transaction.prepare(sql)?;
+            for (size, hash) in files {
+                statement.execute(params![*size as i64, hash])?;
+            }
+        }
+        transaction.commit()
+    }
+
     /// Group indexed lookups under one short connection lease. Output stays
     /// positional, including misses and repeated names on the card.
     pub(crate) fn local_matches(&self, root: Option<&str>, keys: &[MatchKey<'_>]) -> Vec<LocalMatches> {
@@ -270,7 +425,22 @@ impl Catalog {
                 })
                 .collect();
             let planned = key.planned.as_deref().and_then(|path| Self::dest_by_path_on(&conn, path));
-            LocalMatches { imported, same_name, planned }
+            let manual_hashes = conn.prepare_cached("SELECT hash FROM manual_imports WHERE size = ?1")
+                .and_then(|mut stmt| stmt.query_map([key.size as i64], |row| row.get(0))?.collect())
+                .unwrap_or_default();
+            let manual_files = conn
+                .prepare_cached(
+                    "SELECT capture_ts, camera_serial, image_number, mtime
+                     FROM manual_import_files WHERE orig_name = ?1 AND size = ?2",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_map(params![key.name, key.size as i64], |row| {
+                        Self::parse_manual_meta_row(row, 0)
+                    })?
+                    .collect()
+                })
+                .unwrap_or_default();
+            LocalMatches { imported, manual_hashes, manual_files, same_name, planned }
         }).collect()
     }
 
@@ -424,5 +594,56 @@ mod tests {
         let b = c.item_start(s, "/card/b", "/lib/b", "/lib/.b.importing").unwrap();
         c.item_update(a, "done", None, Some("h"), None);
         assert_eq!(c.interrupted_items(), vec![(b, "/lib/.b.importing".to_string())]);
+    }
+
+    #[test]
+    fn manual_import_files_roundtrip_and_pre_exif_clear() {
+        let c = Catalog::open_in_memory().unwrap();
+        let empty = PhotoMeta::default();
+        let exif = PhotoMeta {
+            capture: parse_exif_datetime("2026:10:05 10:00:00"),
+            serial: Some("SER123".into()),
+            image_number: Some(42),
+            ..Default::default()
+        };
+        c.set_manual_import_files(
+            &[ManualFileKey { orig_name: "P1.ORF", size: 123, meta: &empty, mtime: 1000 }],
+            true,
+        )
+        .unwrap();
+        let matches = c.local_matches(None, &[MatchKey { name: "P1.ORF", size: 123, planned: None }]);
+        assert_eq!(matches[0].manual_files.len(), 1);
+        assert!(matches[0].manual_files[0].matches(&exif, 1000));
+        assert!(!matches[0].manual_files[0].matches(&exif, 2000));
+
+        // Clearing once EXIF is available still clears the pre-EXIF mark.
+        c.set_manual_import_files(
+            &[ManualFileKey { orig_name: "P1.ORF", size: 123, meta: &exif, mtime: 1000 }],
+            false,
+        )
+        .unwrap();
+        let matches = c.local_matches(None, &[MatchKey { name: "P1.ORF", size: 123, planned: None }]);
+        assert!(matches[0].manual_files.is_empty());
+    }
+
+    #[test]
+    fn import_counter_persists_and_normalizes() {
+        let c = Catalog::open_in_memory().unwrap();
+        assert_eq!(c.next_counter().unwrap(), 1);
+
+        c.set_next_counter(42).unwrap();
+        assert_eq!(c.next_counter().unwrap(), 42);
+
+        c.set_next_counter(9999).unwrap();
+        assert_eq!(c.next_counter().unwrap(), 9999);
+
+        c.set_next_counter(10000).unwrap();
+        assert_eq!(c.next_counter().unwrap(), 1);
+
+        c.set_next_counter(0).unwrap();
+        assert_eq!(c.next_counter().unwrap(), 1);
+
+        c.set_setting("import_counter", "not-a-number").unwrap();
+        assert_eq!(c.next_counter().unwrap(), 1);
     }
 }
