@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState }
 import { Ban, Check, ChevronLeft, ChevronRight, Flag, Loader2, Maximize2, Minimize2, SkipForward, Star, X } from "lucide-react";
 import { ItemView, mediaUrl, previewUrl, thumbUrl } from "../api";
 import { ImportLabelsContext } from "../importLabels";
+import { zoomForNewSize } from "../lightbox";
 import { selectable, useStore } from "../store";
 
 interface Props {
@@ -93,6 +94,11 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
   const viewportRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const zoomAnchor = useRef<ZoomAnchor>(null);
+  /** Long edge of the last picture shown, in its own pixels; 0 before the first. The
+   * zoom and position carry over from photo to photo, so this outlives each of them. */
+  const shownEdge = useRef(0);
+  /** The point of the picture in the middle of the view, as fractions of its size. */
+  const center = useRef({ ix: 0.5, iy: 0.5 });
   const panClick = useRef(false);
   const cacheRef = useRef<Map<number, DecodedPreview>>(new Map());
   const inflightRef = useRef<Map<number, Promise<DecodedPreview | null>>>(new Map());
@@ -171,8 +177,31 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
     [gen, cachePut],
   );
 
-  // Load current photo + prefetch neighbors.
+  /** Holds the middle of the view where it is while the picture changes size. */
+  const centerAnchor = useCallback((): ZoomAnchor => {
+    const el = viewportRef.current;
+    if (!el) return null;
+    return { ...center.current, sx: el.clientWidth / 2, sy: el.clientHeight / 2 };
+  }, []);
+
+  const readCenter = useCallback(() => {
+    const box = viewportRef.current?.getBoundingClientRect();
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!box || !rect || !rect.width || !rect.height) return;
+    center.current = {
+      ix: Math.max(0, Math.min(1, (box.left + box.width / 2 - rect.left) / rect.width)),
+      iy: Math.max(0, Math.min(1, (box.top + box.height / 2 - rect.top) / rect.height)),
+    };
+  }, []);
+
+  // Load the current photo. Keyed on the photo, not on its list entry: the list is
+  // rebuilt on every scan update and mark, which must not reset the zoom.
+  const itemId = item?.id ?? null;
+  const isVideo = item?.kind === "video";
+  const itemRef = useRef(item);
+  itemRef.current = item;
   useEffect(() => {
+    const item = itemRef.current;
     if (!item || item.kind === "video") {
       setLoading(false);
       setFailed(false);
@@ -180,15 +209,20 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
       return;
     }
     let stale = false;
-    setZoom(null);
-    zoomAnchor.current = null;
     setFailed(false);
 
-    const paint = (entry: DecodedPreview) => {
+    const paint = (entry: DecodedPreview, placeholder = false) => {
       const cv = canvasRef.current;
       if (!cv) return;
+      zoomAnchor.current = centerAnchor();
       drawImageToCanvas(cv, entry.img, entry.w, entry.h);
-      setCanvasSize({ w: entry.w, h: entry.h });
+      // A placeholder stands in at the size of the picture before it, most likely this one's too.
+      const old = shownEdge.current;
+      const edge = Math.max(entry.w, entry.h);
+      const grow = placeholder && old > 0 ? old / edge : 1;
+      shownEdge.current = edge * grow;
+      setZoom((z) => zoomForNewSize(z, old, edge * grow));
+      setCanvasSize({ w: entry.w * grow, h: entry.h * grow });
     };
 
     const cached = cacheRef.current.get(item.id);
@@ -202,16 +236,16 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
         const img = new Image();
         img.onload = () => {
           if (stale || cacheRef.current.has(item.id)) return;
-          const cv = canvasRef.current;
-          if (cv && img.naturalWidth > 0 && img.naturalHeight > 0) {
-            cv.width = img.naturalWidth;
-            cv.height = img.naturalHeight;
-            cv.getContext("2d")?.drawImage(img, 0, 0);
-            setCanvasSize({ w: img.naturalWidth, h: img.naturalHeight });
+          if (canvasRef.current && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            paint({ img, w: img.naturalWidth, h: img.naturalHeight }, true);
             paintedThumb = true;
           }
         };
         img.src = thumbUrl(item.thumb);
+      } else {
+        // Never leave the photo before this one on show under this one's name.
+        const cv = canvasRef.current;
+        cv?.getContext("2d")?.clearRect(0, 0, cv.width, cv.height);
       }
       loadFullPreview(item).then((entry) => {
         if (stale) return;
@@ -224,7 +258,14 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
       });
     }
 
-    // Read-ahead 3 forward + 1 backward in the background.
+    return () => {
+      stale = true;
+    };
+  }, [itemId, isVideo, gen, loadFullPreview, centerAnchor]);
+
+  // Read-ahead 3 forward + 1 backward in the background.
+  useEffect(() => {
+    if (itemId === null) return;
     const neighbors = [idx + 1, idx + 2, idx + 3, idx - 1]
       .filter((n) => n >= 0 && n < items.length)
       .map((n) => items[n]);
@@ -233,11 +274,7 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
         void loadFullPreview(n);
       }
     }
-
-    return () => {
-      stale = true;
-    };
-  }, [item?.id, gen, idx, items, loadFullPreview]);
+  }, [itemId, idx, items, loadFullPreview]);
 
   const currentFit = useCallback(() => {
     return canvasSize ? fitScale(viewportRef.current, canvasSize.w, canvasSize.h) : 1;
@@ -255,14 +292,18 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
     cv.style.width = `${pw}px`;
     cv.style.height = `${ph}px`;
     const anchor = zoomAnchor.current;
+    zoomAnchor.current = null;
     if (zoom !== null && anchor) {
-      el.scrollLeft = Math.max(0, pw * anchor.ix - anchor.sx);
-      el.scrollTop = Math.max(0, ph * anchor.iy - anchor.sy);
+      const box = el.getBoundingClientRect();
+      const rect = cv.getBoundingClientRect();
+      el.scrollLeft += rect.left + pw * anchor.ix - (box.left + anchor.sx);
+      el.scrollTop += rect.top + ph * anchor.iy - (box.top + anchor.sy);
     } else if (zoom === null) {
       el.scrollLeft = 0;
       el.scrollTop = 0;
     }
-  }, [zoom, canvasSize, boxTick, fullscreen]);
+    readCenter();
+  }, [zoom, canvasSize, boxTick, fullscreen, readCenter]);
 
   // Wheel zoom anchored under pointer.
   useEffect(() => {
@@ -293,9 +334,9 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
 
   const toggleZoom = useCallback(() => {
     if (item?.kind === "video") return;
-    zoomAnchor.current = null;
+    zoomAnchor.current = centerAnchor();
     setZoom((z) => (z === null ? toggleZoomTarget(currentFit()) : null));
-  }, [item?.kind, currentFit]);
+  }, [item?.kind, currentFit, centerAnchor]);
 
   const stepIfAuto = useCallback(() => {
     if (autoAdvance && nextItem) onSelect(nextItem.id);
@@ -484,6 +525,7 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
           ) : (
             <div
               ref={viewportRef}
+              onScroll={readCenter}
               title={labels.zoomHint}
               className="h-full w-full overflow-auto"
               style={{ cursor: zoom !== null ? (panning ? "grabbing" : "grab") : "zoom-in" }}
@@ -535,11 +577,8 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
               }}
             >
               <div className="grid min-h-full min-w-full place-items-center p-3">
-                {failed ? (
-                  <p className="text-sm text-white/60">{labels.previewFailed}</p>
-                ) : (
-                  <canvas ref={canvasRef} className="block max-w-none shrink-0" />
-                )}
+                {failed && <p className="text-sm text-white/60">{labels.previewFailed}</p>}
+                <canvas ref={canvasRef} className={failed ? "hidden" : "block max-w-none shrink-0"} />
               </div>
             </div>
           )}
@@ -612,7 +651,7 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
                 value={sliderPos}
                 aria-label={labels.zoomHint}
                 onChange={(e) => {
-                  zoomAnchor.current = null;
+                  zoomAnchor.current = centerAnchor();
                   setZoom(sliderPosToZoom(Number(e.target.value), currentFit()));
                 }}
                 className="w-28 accent-[var(--app-accent)]"

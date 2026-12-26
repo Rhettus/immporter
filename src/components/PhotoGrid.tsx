@@ -1,9 +1,10 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, CheckSquare, ChevronRight, Eye, EyeOff, Images, Loader2, Maximize2, Square } from "lucide-react";
 import { api, formatBytes, ItemView, SortBy, Volume } from "../api";
 import { Filter, useStore } from "../store";
 import { ImportLabelsContext } from "../importLabels";
+import { photoToShow } from "../lightbox";
 import ImportLightbox from "./ImportLightbox";
 import PhotoTile from "./PhotoTile";
 
@@ -71,6 +72,13 @@ export default function PhotoGrid() {
     return sortItems(v, sortBy, sortDesc);
   }, [items, filter, hideDuplicates, sortBy, sortDesc]);
   const visibleIds = useMemo(() => visible.map((i) => i.id), [visible]);
+
+  // A mark can take the photo in the lightbox out of the filter: go on to the next one.
+  const lightboxIds = useRef(visibleIds);
+  useLayoutEffect(() => {
+    if (lightboxId !== null) setLightboxId(photoToShow(lightboxIds.current, lightboxId, visibleIds));
+    lightboxIds.current = visibleIds;
+  }, [visibleIds, lightboxId]);
 
   const openMarkMenu = useCallback((event: MouseEvent<HTMLDivElement>, item: ItemView) => {
     event.preventDefault();
