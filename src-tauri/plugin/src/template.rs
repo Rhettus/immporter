@@ -66,7 +66,7 @@ fn token(name: &str, c: &Ctx) -> Option<String> {
         }
         return Some(result);
     }
-    Some(match name {
+    let text = match name {
         "YYYY" | "year" => format!("{:04}", d.year()),
         "YY" => format!("{:02}", d.year() % 100),
         "MMMM" => d.format("%B").to_string(),
@@ -90,7 +90,9 @@ fn token(name: &str, c: &Ctx) -> Option<String> {
         "aperture" => c.aperture.unwrap_or("").to_string(),
         "speed" => c.shutter_speed.unwrap_or("").to_string(),
         _ => return None,
-    })
+    };
+    // a lens such as "EF24-105mm f/4L" is one name: only a slash typed in the template makes a folder
+    Some(text.replace(['/', '\\'], "-"))
 }
 
 pub fn uses_counter(tpl: &str) -> bool {
@@ -205,6 +207,16 @@ mod tests {
             aperture: Some("f2.8"),
             shutter_speed: Some("1-250s"),
         }
+    }
+
+    #[test]
+    fn a_slash_in_the_cameras_text_makes_no_folder_of_its_own() {
+        let c = Ctx { lens: Some("EF24-105mm f/4L IS USM"), model: Some("A\\B"), ..ctx() };
+        assert_eq!(folder("{YYYY}/{lens}", &c), PathBuf::from("2026/EF24-105mm f-4L IS USM"));
+        assert_eq!(folder("{camera}/{MM}", &c), PathBuf::from("A-B/10"));
+        assert_eq!(file_stem("{lens}", &c), "EF24-105mm f-4L IS USM");
+        // the ones typed in the template do
+        assert_eq!(folder("{datecaptured:YYYY/MM}", &c), PathBuf::from("2026/10"));
     }
 
     #[test]
