@@ -57,9 +57,9 @@ export function Shell() {
   }, []);
 
   return (
-    <div className="flex h-full bg-bg-primary text-text-primary">
+    <div className="im-shell">
       <VolumeList />
-      <main className="flex min-w-0 flex-1 flex-col border-x border-border-color">
+      <main className="im-panel flex-1">
         <PhotoGrid />
       </main>
       <OptionsPanel />

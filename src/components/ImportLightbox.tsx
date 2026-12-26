@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Ban, Check, ChevronLeft, ChevronRight, Flag, Loader2, Maximize2, Minimize2, SkipForward, Star, X } from "lucide-react";
+import { Ban, Check, Flag, Loader2, Maximize2, Minimize2, SkipForward, Star, X } from "lucide-react";
 import { ItemView, mediaUrl, previewUrl, thumbUrl } from "../api";
 import { ImportLabelsContext } from "../importLabels";
 import { zoomForNewSize } from "../lightbox";
@@ -448,7 +448,7 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/85 text-white select-none ${fullscreen ? "p-0" : "p-6"}`}
+      className={`im-backdrop select-none ${fullscreen ? "bg-bg-secondary" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-label={item.name}
@@ -456,68 +456,36 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className={`relative flex h-full w-full flex-col overflow-hidden bg-bg-primary ${fullscreen ? "" : "rounded-lg border border-border-color shadow-2xl"}`}>
-        {/* Top toolbar — matches GridCulling.tsx (.culling-toolbar): info left, Auto-advance / Fullscreen / Close right */}
-        <div className="flex h-11 shrink-0 items-center gap-3 border-b border-border-color bg-bg-secondary px-3 text-[12px] text-text-primary">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-medium">{item.name}</span>
-            <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-text-secondary">
-              {exts}
-            </span>
-            <span className="tabular-nums text-text-secondary">
+      <div className={`im-lightbox ${fullscreen ? "full" : ""}`}>
+        {/* The same bars as Immage's own culling lightbox (GridCulling.tsx). */}
+        <div className="im-lightbox-bar">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <span className="truncate font-semibold">{item.name}</span>
+            <span className="im-tag">{exts}</span>
+            <span className="shrink-0 tabular-nums text-text-secondary">
               {idx + 1} / {items.length}
             </span>
-            {item.camera && <span className="hidden truncate text-text-secondary sm:inline">· {item.camera}</span>}
-            {item.capture && <span className="hidden text-text-secondary md:inline">· {formatCapture(item.capture)}</span>}
+            <span className="truncate text-text-tertiary">
+              {[item.camera, item.capture && formatCapture(item.capture)].filter(Boolean).join(" · ")}
+            </span>
           </div>
-          <div className="flex-1" />
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setAutoAdvance((v) => !v)}
-              aria-pressed={autoAdvance}
-              aria-label={labels.autoAdvance}
-              title={labels.autoAdvance}
-              className={`rounded-md p-1.5 transition-colors ${
-                autoAdvance ? "bg-card-active text-accent" : "text-text-secondary hover:bg-card-active hover:text-text-primary"
-              }`}
-            >
-              <SkipForward size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setFullscreen((v) => !v)}
-              aria-pressed={fullscreen}
-              title={fullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
-              className="rounded-md p-1.5 text-text-secondary transition-colors hover:bg-card-active hover:text-text-primary"
-            >
-              {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              title={labels.close}
-              aria-label={labels.close}
-              className="rounded-md p-1.5 text-text-secondary transition-colors hover:bg-card-active hover:text-text-primary"
-            >
-              <X size={16} />
-            </button>
-          </div>
+          <button type="button" onClick={() => setAutoAdvance((v) => !v)} aria-pressed={autoAdvance} aria-label={labels.autoAdvance} title={labels.autoAdvance}
+                  className={`im-tool ${autoAdvance ? "pressed" : ""}`}>
+            <SkipForward size={16} />
+          </button>
+          <button type="button" onClick={() => setFullscreen((v) => !v)} aria-pressed={fullscreen}
+                  aria-label={fullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"} title={fullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+                  className={`im-tool ${fullscreen ? "pressed" : ""}`}>
+            {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+          <button type="button" onClick={onClose} aria-label={labels.close} title={labels.close} className="im-tool">
+            <X size={16} />
+          </button>
         </div>
 
-        {/* Main viewport */}
-        <div className="relative flex min-h-0 flex-1 items-center justify-center bg-black/90">
-          <button
-            type="button"
-            disabled={!prevItem}
-            onClick={() => prevItem && onSelect(prevItem.id)}
-            title={labels.previous}
-            aria-label={labels.previous}
-            className="absolute left-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/55 p-2 text-white/85 transition-colors hover:bg-black/80 disabled:opacity-25"
-          >
-            <ChevronLeft size={22} />
-          </button>
-
+        <div className="relative flex min-h-0 flex-1 items-center justify-center">
+          <button type="button" disabled={!prevItem} onClick={() => prevItem && onSelect(prevItem.id)}
+                  title={labels.previous} aria-label={labels.previous} className="im-arrow previous start-0" />
           {item.kind === "video" ? (
             <div className="flex h-full w-full items-center justify-center p-6">
               <video key={item.id} src={mediaUrl(gen, item.id)} controls className="max-h-full max-w-full rounded" />
@@ -577,7 +545,7 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
               }}
             >
               <div className="grid min-h-full min-w-full place-items-center p-3">
-                {failed && <p className="text-sm text-white/60">{labels.previewFailed}</p>}
+                {failed && <p className="text-text-secondary">{labels.previewFailed}</p>}
                 <canvas ref={canvasRef} className={failed ? "hidden" : "block max-w-none shrink-0"} />
               </div>
             </div>
@@ -589,54 +557,30 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
             onClick={() => nextItem && onSelect(nextItem.id)}
             title={labels.next}
             aria-label={labels.next}
-            className="absolute right-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/55 p-2 text-white/85 transition-colors hover:bg-black/80 disabled:opacity-25"
-          >
-            <ChevronRight size={22} />
-          </button>
+            className="im-arrow end-0"
+          />
         </div>
 
-        {/* Bottom bar — matches GridCulling.tsx (.culling-bottom-bar): Reject + 1-5 Stars + Pick left, ZoomBar center, Status + Import right */}
-        <div className="grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-t border-border-color bg-bg-secondary px-3 text-[12px] text-text-primary">
-          {/* Left: Reject, 1-5 Stars, Pick (same order as GridCulling.tsx) */}
-          <div className="flex items-center gap-1.5">
+        <div className="im-lightbox-foot">
+          <div className="flex items-center gap-2">
             <div className="flex items-center gap-0.5" role="group" aria-label="Rating">
-              <button
-                type="button"
-                onClick={toggleReject}
-                aria-pressed={item.flag === "reject"}
-                title={labels.reject}
-                className={`rounded-md p-1.5 transition-colors ${
-                  item.flag === "reject" ? "bg-red-600/85 text-white" : "text-text-secondary hover:bg-card-active hover:text-text-primary"
-                }`}
-              >
-                <Ban size={15} />
+              <button type="button" onClick={toggleReject} aria-pressed={item.flag === "reject"} aria-label={labels.reject} title={labels.reject}
+                      className={`im-tool reject ${item.flag === "reject" ? "on" : ""}`}>
+                <Ban size={16} />
               </button>
               {[1, 2, 3, 4, 5].map((n) => {
                 const filled = item.flag !== "reject" && item.rating >= n;
                 return (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => applyStars(n)}
-                    aria-pressed={filled}
-                    title={labels.stars(n)}
-                    className="rounded p-1 text-text-secondary hover:bg-card-active hover:text-amber-400"
-                  >
-                    <Star size={15} className={filled ? "fill-amber-400 text-amber-400" : ""} />
+                  <button key={n} type="button" onClick={() => applyStars(n)} aria-pressed={filled} aria-label={labels.stars(n)} title={labels.stars(n)}
+                          className={`im-tool ${filled ? "on" : ""}`}>
+                    <Star size={16} fill={filled ? "currentColor" : "none"} />
                   </button>
                 );
               })}
             </div>
-            <button
-              type="button"
-              onClick={togglePick}
-              aria-pressed={item.flag === "pick"}
-              title={labels.pick}
-              className={`rounded-md p-1.5 transition-colors ${
-                item.flag === "pick" ? "bg-emerald-600/85 text-white" : "text-text-secondary hover:bg-card-active hover:text-text-primary"
-              }`}
-            >
-              <Flag size={15} />
+            <button type="button" onClick={togglePick} aria-pressed={item.flag === "pick"} aria-label={labels.pick} title={labels.pick}
+                    className={`im-tool ${item.flag === "pick" ? "on" : ""}`}>
+              <Flag size={16} fill={item.flag === "pick" ? "currentColor" : "none"} />
             </button>
           </div>
 
@@ -654,12 +598,12 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
                   zoomAnchor.current = centerAnchor();
                   setZoom(sliderPosToZoom(Number(e.target.value), currentFit()));
                 }}
-                className="w-28 accent-[var(--app-accent)]"
+                className="im-range w-28"
               />
               <button
                 type="button"
                 onClick={toggleZoom}
-                className="min-w-[44px] rounded px-1.5 py-0.5 text-center tabular-nums text-text-secondary hover:bg-card-active hover:text-text-primary"
+                className="im-link min-w-[44px] text-center tabular-nums"
               >
                 {zoomLabel}
               </button>
@@ -671,7 +615,7 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
           {/* Right: Status + Import checkbox */}
           <div className="flex items-center justify-end gap-2">
             {loading && (
-              <span className="flex items-center gap-1.5 text-text-secondary" role="status">
+              <span className="flex items-center gap-1.5 text-[12px] text-text-secondary" role="status">
                 <Loader2 size={13} className="animate-spin" />
                 {labels.loadingPreview}
               </span>
@@ -682,11 +626,7 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
                 onClick={() => toggleCheck(item.id, items.map((i) => i.id))}
                 aria-pressed={isSelected}
                 title={labels.includeInImport}
-                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 transition-colors ${
-                  isSelected
-                    ? "border-accent bg-accent text-button-text"
-                    : "border-border-color bg-surface text-text-primary hover:bg-card-active"
-                }`}
+                className={`im-btn small ${isSelected ? "primary" : ""}`}
               >
                 <Check size={13} strokeWidth={3} />
                 <span>{labels.includeInImport}</span>

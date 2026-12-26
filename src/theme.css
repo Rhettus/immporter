@@ -1,27 +1,34 @@
 @import "tailwindcss";
 
-/* Colour values follow RapidRAW's dark theme so the two apps feel related. */
+/* Colors follow Immage's dark theme (its styles.css), whose import screen this is. */
 :root {
-  --app-bg-primary: rgb(24, 24, 24);
-  --app-bg-secondary: rgb(35, 35, 35);
-  --app-surface: rgb(28, 28, 28);
-  --app-card-active: rgb(43, 43, 43);
-  --app-button-text: rgb(0, 0, 0);
-  --app-text-primary: rgb(232, 234, 237);
-  --app-text-secondary: rgb(158, 158, 158);
-  --app-accent: rgb(255, 255, 255);
-  --app-border-color: rgb(45, 45, 45);
-  --app-hover-color: rgb(255, 255, 255);
-  --app-success: rgb(74, 222, 128);
-  --app-warning: rgb(251, 191, 36);
-  --app-danger: rgb(248, 113, 113);
+  --app-bg-primary: #0e0e0e;
+  --app-bg-secondary: #181818;
+  --app-surface: #262626;
+  --app-card-active: #2a2a2a;
+  --app-button-text: #111111;
+  --app-text-primary: #f0f0f0;
+  --app-text-secondary: #a3a3a3;
+  --app-accent: #ffffff;
+  --app-border-color: #333333;
+  --app-hover-color: #ffffff;
+  --app-success: #78bb87;
+  --app-warning: #f5b041;
+  --app-danger: #ef7777;
   /* Highlighted tiles (the group a checkbox click acts on). */
-  --app-highlight: rgb(64, 70, 82);
-  --app-highlight-ring: rgb(135, 145, 160);
+  --app-highlight: #2e2e2e;
+  --app-highlight-ring: #a3a3a3;
+  --app-card: #1f1f1f;
+  --app-well: #161616;
+  --app-text-tertiary: #8e8e8e;
+  --app-track: #696969;
+  --app-thumb: #f5f5f5;
+  --app-thumb-off: #9a9a9a;
   color-scheme: dark;
 }
 
 @import "./tokens.css";
+@import "./ui.css";
 
 
 /* Inside the base layer so Tailwind utilities (e.g. text colours on buttons) win. */

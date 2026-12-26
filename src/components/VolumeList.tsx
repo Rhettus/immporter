@@ -3,6 +3,7 @@ import { Camera, CardSim, ChevronRight, Folder, FolderOpen, HardDrive } from "lu
 import { api, FolderEntry, formatBytes, Volume } from "../api";
 import { ImportLabelsContext } from "../importLabels";
 import { useStore } from "../store";
+import { Card, Toggle } from "./ui";
 
 export default function VolumeList() {
   const volumes = useStore((s) => s.volumes);
@@ -24,53 +25,46 @@ export default function VolumeList() {
   const onAnyVolume = source !== null && volumes.some((v) => source === v.mountPoint || source.startsWith(v.mountPoint + "/"));
 
   return (
-    <aside className="flex w-64 shrink-0 flex-col bg-bg-secondary">
-      <div className="px-4 pb-2 pt-5">
-        <h2 className="section-title">Source</h2>
-      </div>
-      <div className="flex-1 space-y-1 overflow-y-auto px-2">
-        {volumes.length === 0 && (
-          <p className="px-2 py-3 text-text-secondary">Insert an SD card or connect a camera.</p>
-        )}
-        {volumes.map((v) => (
-          <VolumeNode key={v.mountPoint} volume={v} disabled={busy} />
-        ))}
-        {source && !onAnyVolume && (
-          <div className="flex items-start gap-3 rounded-md bg-card-active px-3 py-2.5">
-            <FolderOpen size={18} className="mt-0.5 shrink-0" />
-            <div className="min-w-0 break-all text-[12px]">{source}</div>
+    <aside className="im-panel w-64 shrink-0">
+      <div className="im-scroll">
+        <Card title="Source">
+          <div className="-mx-2 space-y-0.5">
+            {volumes.length === 0 && <p className="im-hint px-2">Insert an SD card or connect a camera.</p>}
+            {volumes.map((v) => (
+              <VolumeNode key={v.mountPoint} volume={v} disabled={busy} />
+            ))}
+            {source && !onAnyVolume && (
+              <div className="im-row active items-start">
+                <FolderOpen size={16} className="mt-0.5 shrink-0" />
+                <div className="min-w-0 break-all text-[12px]">{source}</div>
+              </div>
+            )}
           </div>
-        )}
-      </div>
-      <div className="space-y-2 border-t border-border-color p-3">
-        <Check
-          label="Include subfolders"
-          title="When a folder is picked, also show photos in the folders inside it. Picking a whole card always includes everything."
-          checked={includeSubfolders}
-          disabled={busy}
-          onChange={(v) => update({ includeSubfolders: v })}
-        />
-        <Check
-          label="Include videos"
-          title="Show and import video clips (MOV, MP4, MTS, AVI), including Sony's PRIVATE/M4ROOT folder."
-          checked={includeVideos}
-          disabled={busy}
-          onChange={(v) => update({ includeVideos: v })}
-        />
-        <Check
-          label="Skip _Rejected folders"
-          title="Leave out FastRawViewer's _Rejected folders. Picking _Rejected itself still shows its photos."
-          checked={skipRejected}
-          disabled={busy}
-          onChange={(v) => update({ skipRejected: v })}
-        />
-        <button
-          onClick={chooseFolder}
-          disabled={busy}
-          className="flex w-full items-center justify-center gap-2 rounded-md border border-border-color bg-surface px-3 py-2 text-text-secondary transition-colors hover:bg-card-active hover:text-text-primary disabled:opacity-50"
-        >
-          <FolderOpen size={15} /> Choose folder…
-        </button>
+          <button type="button" onClick={chooseFolder} disabled={busy} className="im-add">
+            <FolderOpen size={15} /> Choose folder…
+          </button>
+          <Toggle
+            label="Include subfolders"
+            hint="When a folder is picked, also show photos in the folders inside it. Picking a whole card always includes everything."
+            checked={includeSubfolders}
+            disabled={busy}
+            onChange={(v) => update({ includeSubfolders: v })}
+          />
+          <Toggle
+            label="Include videos"
+            hint="Show and import video clips (MOV, MP4, MTS, AVI), including Sony's PRIVATE/M4ROOT folder."
+            checked={includeVideos}
+            disabled={busy}
+            onChange={(v) => update({ includeVideos: v })}
+          />
+          <Toggle
+            label="Skip _Rejected folders"
+            hint="Leave out FastRawViewer's _Rejected folders. Picking _Rejected itself still shows its photos."
+            checked={skipRejected}
+            disabled={busy}
+            onChange={(v) => update({ skipRejected: v })}
+          />
+        </Card>
       </div>
     </aside>
   );
@@ -96,12 +90,10 @@ function VolumeNode({ volume: v, disabled }: { volume: Volume; disabled: boolean
   return (
     <div>
       <div
-        className={`group flex w-full items-start gap-1 rounded-md py-2.5 pl-1 pr-3 transition-colors ${
-          active ? "bg-card-active" : "hover:bg-surface"
-        } ${disabled ? "pointer-events-none opacity-50" : ""}`}
+        className={`im-row items-start ${active ? "active" : ""} ${disabled ? "disabled" : ""}`}
       >
         <Chevron expanded={expanded} onClick={() => setExpanded(!expanded)} />
-        <button className="flex min-w-0 flex-1 items-start gap-2.5 text-left" onClick={() => openSource(v.mountPoint)}>
+        <button className="flex min-w-0 flex-1 items-start gap-2.5 text-start" onClick={() => openSource(v.mountPoint)}>
           <Icon size={18} className={`mt-0.5 shrink-0 ${active ? "text-accent" : "text-text-secondary"}`} />
           <div className="min-w-0 flex-1">
             <div className="truncate font-medium" title={isCamera ? title : undefined}>{title}</div>
@@ -111,7 +103,7 @@ function VolumeNode({ volume: v, disabled }: { volume: Volume; disabled: boolean
                   {formatBytes(v.total - v.available)} of {formatBytes(v.total)}
                   {v.hasDcim && " · DCIM"}
                 </div>
-                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-bg-primary">
+                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-surface">
                   <div className="h-full rounded-full bg-text-secondary/60" style={{ width: `${used * 100}%` }} />
                 </div>
               </>
@@ -155,7 +147,7 @@ function FolderChildren({
     };
   }, [path, refreshSeq]);
   if (folders === null) {
-    return <div className="py-1 text-[11px] text-text-secondary" style={{ paddingLeft: depth * 14 + 22 }}>…</div>;
+    return <div className="py-1 text-[11px] text-text-secondary" style={{ paddingInlineStart: depth * 14 + 30 }}>…</div>;
   }
   if (folders.length === 0) return null;
   return (
@@ -190,20 +182,18 @@ function FolderNode({
   return (
     <div>
       <div
-        className={`flex items-center gap-1 rounded-md py-1 pr-2 transition-colors ${
-          active ? "bg-card-active text-text-primary" : "text-text-secondary hover:bg-surface hover:text-text-primary"
-        } ${disabled ? "pointer-events-none opacity-50" : ""}`}
-        style={{ paddingLeft: depth * 14 }}
+        className={`im-row ${active ? "active" : ""} ${disabled ? "disabled" : ""}`}
+        style={{ paddingInlineStart: depth * 14 + 8 }}
       >
         {f.hasChildren ? (
           <Chevron expanded={expanded} onClick={() => setExpanded(!expanded)} />
         ) : (
           <span className="w-5 shrink-0" />
         )}
-        <button className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => openSource(f.path)}>
+        <button className="flex min-w-0 flex-1 items-center gap-2 text-start" onClick={() => openSource(f.path)}>
           <Folder size={14} className={`shrink-0 ${active ? "text-accent" : ""}`} />
-          <span className="truncate text-[12px]">{f.name}</span>
-          {f.photos > 0 && <span className="ml-auto text-[11px] text-text-secondary">{f.photos}</span>}
+          <span className="truncate">{f.name}</span>
+          {f.photos > 0 && <span className="ms-auto text-[12px] tabular-nums text-text-tertiary">{f.photos}</span>}
         </button>
       </div>
       {expanded && (
@@ -220,34 +210,7 @@ function Chevron({ expanded, onClick }: { expanded: boolean; onClick: () => void
       className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-text-secondary hover:text-text-primary"
       title={expanded ? "Collapse" : "Show folders"}
     >
-      <ChevronRight size={14} className={`transition-transform ${expanded ? "rotate-90" : ""}`} />
+      <ChevronRight size={14} className={`transition-transform ${expanded ? "rotate-90" : "rtl:rotate-180"}`} />
     </button>
-  );
-}
-
-function Check({
-  label,
-  title,
-  checked,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  title: string;
-  checked: boolean;
-  disabled: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <label title={title} className={`flex cursor-pointer items-center gap-2 px-1 text-[12px] text-text-secondary ${disabled ? "opacity-50" : ""}`}>
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-        className="h-3.5 w-3.5 accent-[var(--app-accent)]"
-      />
-      {label}
-    </label>
   );
 }

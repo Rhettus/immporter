@@ -8,8 +8,9 @@ import { photoToShow } from "../lightbox";
 import ImportLightbox from "./ImportLightbox";
 import PhotoTile from "./PhotoTile";
 
-const GAP = 8;
-const LABEL_H = 34;
+const GAP = 6;
+/** The tile's name row above the photo and its date row below. */
+const LABEL_H = 42;
 
 export default function PhotoGrid() {
   const labels = useContext(ImportLabelsContext);
@@ -151,7 +152,7 @@ export default function PhotoGrid() {
     return n;
   }, [selected, items]);
 
-  const pad = 16;
+  const pad = 6;
   const cols = Math.max(1, Math.floor((width - pad * 2 + GAP) / (tileSize + GAP)));
   const cell = Math.floor((width - pad * 2 - GAP * (cols - 1)) / cols);
   const rows = Math.ceil(visible.length / cols);
@@ -236,120 +237,80 @@ export default function PhotoGrid() {
     return () => window.removeEventListener("keydown", onKey);
   }, [lightboxId, visibleIds, items, highlightAll, clearHighlight, toggleHighlighted, setPrecullMarks]);
 
-  const FilterBtn = ({ value, label }: { value: Filter; label: string }) => (
-    <button
-      onClick={() => setFilter(value)}
-      className={`rounded px-2.5 py-1 transition-colors ${
-        filter === value ? "bg-card-active text-text-primary" : "text-text-secondary hover:text-text-primary"
-      }`}
-    >
-      {label}
-    </button>
-  );
+  const filters: [Filter, string, number][] = [
+    ["all", "All", items.length],
+    ["new", "New", counts.fresh],
+    ...(counts.marked > 0 || filter === "marked" ? [["marked", labels.filterMarked, counts.marked] as [Filter, string, number]] : []),
+    ...(counts.rejected > 0 || filter === "rejected" ? [["rejected", labels.filterRejected, counts.rejected] as [Filter, string, number]] : []),
+    ["duplicates", "Duplicates", counts.dupes],
+  ];
 
   return (
     <>
-      <header className="flex h-12 shrink-0 items-center gap-4 border-b border-border-color bg-bg-secondary px-4">
-        <div className="flex items-center gap-0.5 rounded-md bg-bg-primary p-0.5">
-          <FilterBtn value="all" label={`All ${items.length}`} />
-          <FilterBtn value="new" label={`New ${counts.fresh}`} />
-          {(counts.marked > 0 || filter === "marked") && (
-            <FilterBtn value="marked" label={`${labels.filterMarked} ${counts.marked}`} />
-          )}
-          {(counts.rejected > 0 || filter === "rejected") && (
-            <FilterBtn value="rejected" label={`${labels.filterRejected} ${counts.rejected}`} />
-          )}
-          <FilterBtn value="duplicates" label={`Duplicates ${counts.dupes}`} />
+      <header className="im-topbar">
+        <div className="im-segmented" role="group" aria-label="Show">
+          {filters.map(([value, label, count]) => (
+            <button key={value} type="button" aria-pressed={filter === value} className={filter === value ? "active" : ""} onClick={() => setFilter(value)}>
+              {label} <span className="count">{count.toLocaleString()}</span>
+            </button>
+          ))}
         </div>
         <button
+          type="button"
           onClick={() => updateSettings({ hideDuplicates: !hideDuplicates })}
           disabled={filter !== "all"}
-          title={hideDuplicates ? "Show duplicates" : "Hide duplicates"}
-          className={`flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors disabled:opacity-30 ${
-            hideDuplicates && filter === "all"
-              ? "bg-card-active text-text-primary"
-              : "text-text-secondary hover:text-text-primary"
-          }`}
+          aria-pressed={hideDuplicates}
+          aria-label={hideDuplicates ? "Show duplicates" : "Hide duplicates"}
+          title={hideDuplicates ? `Show duplicates (${counts.dupes} hidden)` : "Hide duplicates"}
+          className={`im-tool ${hideDuplicates && filter === "all" ? "pressed" : ""}`}
         >
-          {hideDuplicates ? <EyeOff size={14} /> : <Eye size={14} />}
-          {hideDuplicates ? `${counts.dupes} hidden` : "Hide duplicates"}
+          {hideDuplicates ? <EyeOff size={16} /> : <Eye size={16} />}
         </button>
         {counts.checking > 0 && !scanning && (
-          <span className="flex items-center gap-1.5 text-text-secondary">
+          <span className="flex items-center gap-1.5 whitespace-nowrap text-[12px] text-text-secondary">
             <Loader2 size={13} className="animate-spin" /> Checking {counts.checking}
           </span>
         )}
-        <div className="flex-1" />
-        <div className="flex items-center gap-1 text-text-secondary">
+        <div className="ms-auto flex items-center gap-1">
           <select
             value={sortBy}
             onChange={(e) => updateSettings({ sortBy: e.target.value as SortBy })}
             title="Sort order"
-            className="rounded-md border border-border-color bg-surface ps-2 pe-7 py-1 text-[12px] text-text-primary outline-none focus:border-text-secondary"
+            aria-label="Sort order"
+            className="im-field w-auto"
           >
             <option value="capture">Capture time</option>
             <option value="name">File name</option>
             <option value="folder">Folder</option>
           </select>
           <button
+            type="button"
             onClick={() => updateSettings({ sortDesc: !sortDesc })}
+            aria-label={sortDesc ? "Descending" : "Ascending"}
             title={sortDesc ? "Descending" : "Ascending"}
-            className="rounded-md p-1 hover:bg-card-active hover:text-text-primary"
+            className="im-tool"
           >
-            {sortDesc ? <ArrowDown size={14} /> : <ArrowUp size={14} />}
+            {sortDesc ? <ArrowDown size={16} /> : <ArrowUp size={16} />}
+          </button>
+          <button
+            type="button"
+            className="im-btn ms-1"
+            disabled={visibleIds.length === 0}
+            onClick={() => {
+              const target = visibleIds.find((id) => useStore.getState().highlighted.has(id)) ?? visibleIds[0];
+              if (target !== undefined) setLightboxId(target);
+            }}
+            title={labels.preview}
+          >
+            <Maximize2 size={14} /> {labels.precullSection}
           </button>
         </div>
-        {highlighted.size > 1 && (
-          <span
-            className="rounded-full border border-[var(--app-highlight-ring)] bg-[var(--app-highlight)] px-2 py-0.5 text-[12px] whitespace-nowrap"
-            title="A checkbox click (or Space) applies to all highlighted photos. Esc clears."
-          >
-            {highlighted.size} highlighted
-          </span>
-        )}
-        <span className="whitespace-nowrap text-text-secondary">
-          {selected.size} checked · {formatBytes(selectedBytes)}
-        </span>
-        <button
-          className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border-color bg-surface px-2 py-1 text-[12px] hover:bg-card-active disabled:opacity-35"
-          disabled={visibleIds.length === 0}
-          onClick={() => {
-            const target = visibleIds.find((id) => useStore.getState().highlighted.has(id)) ?? visibleIds[0];
-            if (target !== undefined) setLightboxId(target);
-          }}
-          title={labels.preview}
-        >
-          <Maximize2 size={13} /> {labels.precullSection}
-        </button>
-        <button
-          className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border-color bg-surface px-2 py-1 text-[12px] hover:bg-card-active"
-          onClick={() => selectAll(visibleIds)}
-          title="Check every photo shown"
-        >
-          <CheckSquare size={14} /> Check all
-        </button>
-        <button
-          className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border-color bg-surface px-2 py-1 text-[12px] hover:bg-card-active"
-          onClick={selectNone}
-          title="Uncheck every photo"
-        >
-          <Square size={14} /> Uncheck all
-        </button>
-        <input
-          type="range"
-          min={110}
-          max={340}
-          value={tileSize}
-          onChange={(e) => updateSettings({ tileSize: Number(e.target.value) })}
-          className="w-24 accent-[var(--app-accent)]"
-          title="Thumbnail size"
-        />
       </header>
 
       {updatingMarks && <p role="status" className="px-4 py-1 text-xs">{labels.saving}</p>}
       {markError && <p role="alert" className="px-4 py-1 text-xs text-danger">{labels.error}</p>}
       {menu?.gen === gen && (
-        <div ref={menuRef} className="fixed z-50 flex flex-col rounded-md border border-border-color bg-surface p-1 text-xs shadow-lg"
+        <div ref={menuRef} className="im-menu fixed z-50"
           onKeyDown={(e) => {
             if (e.code === "Escape") {
               e.stopPropagation();
@@ -358,15 +319,15 @@ export default function PhotoGrid() {
           }}
           onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setMenu(null); }}>
           {menu.ids.some((id) => items[id]?.files.some((file) => file.status !== "manually_imported")) &&
-            <button className="rounded px-3 py-2 text-start hover:bg-card-active" onClick={() => void updateMarks(true)}>{labels.mark}</button>}
+            <button type="button" onClick={() => void updateMarks(true)}>{labels.mark}</button>}
           {menu.ids.some((id) => items[id]?.files.some((file) => file.status === "manually_imported")) &&
-            <button className="rounded px-3 py-2 text-start hover:bg-card-active" onClick={() => void updateMarks(false)}>{labels.clear}</button>}
+            <button type="button" onClick={() => void updateMarks(false)}>{labels.clear}</button>}
         </div>
       )}
       {source && <Breadcrumb source={source} volumes={volumes} count={visible.length} />}
       <div
         ref={scrollRef}
-        className="relative flex-1 overflow-y-auto"
+        className="im-grid"
         // A click on empty grid space clears the highlight.
         onClick={(e) => {
           const t = e.target as HTMLElement;
@@ -397,6 +358,36 @@ export default function PhotoGrid() {
           </div>
         )}
       </div>
+      <footer className="im-toolbar">
+        <div className="flex min-w-0 items-center gap-1">
+          <span className="truncate pe-2 tabular-nums">
+            {selected.size.toLocaleString()} checked · {formatBytes(selectedBytes)}
+          </span>
+          <button type="button" className="im-tool" onClick={() => selectAll(visibleIds)} aria-label="Check all" title="Check every photo shown">
+            <CheckSquare size={16} />
+          </button>
+          <button type="button" className="im-tool" onClick={selectNone} aria-label="Uncheck all" title="Uncheck every photo">
+            <Square size={16} />
+          </button>
+        </div>
+        <input
+          type="range"
+          min={110}
+          max={340}
+          value={tileSize}
+          onChange={(e) => updateSettings({ tileSize: Number(e.target.value) })}
+          className="im-range w-28"
+          aria-label="Thumbnail size"
+          title="Thumbnail size"
+        />
+        <div className="flex min-w-0 justify-end">
+          {highlighted.size > 1 && (
+            <span className="truncate" title="A checkbox click (or Space) applies to all highlighted photos. Esc clears.">
+              {highlighted.size.toLocaleString()} highlighted
+            </span>
+          )}
+        </div>
+      </footer>
       {lightboxId !== null && (
         <ImportLightbox
           items={visible}
@@ -446,14 +437,14 @@ function Breadcrumb({ source, volumes, count }: { source: string; volumes: Volum
     ? [vol.name, ...source.slice(vol.mountPoint.length).split(/[\\/]/).filter(Boolean)]
     : source.split(/[\\/]/).filter(Boolean).slice(-3);
   return (
-    <div className="flex h-7 shrink-0 items-center gap-1 border-b border-border-color bg-bg-primary px-4 text-[11px] text-text-secondary">
+    <div className="flex shrink-0 items-center gap-1 px-4 pb-2 text-[12px] text-text-secondary">
       {parts.map((p, i) => (
         <span key={i} className="flex items-center gap-1">
-          {i > 0 && <ChevronRight size={11} />}
+          {i > 0 && <ChevronRight size={12} className="rtl:rotate-180" />}
           <span className={i === parts.length - 1 ? "text-text-primary" : ""}>{p}</span>
         </span>
       ))}
-      <span className="ml-2">· {count.toLocaleString()} shown</span>
+      <span className="ms-1 text-text-tertiary">· {count.toLocaleString()} shown</span>
     </div>
   );
 }

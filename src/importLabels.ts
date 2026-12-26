@@ -31,6 +31,7 @@ export const defaultImportLabels = {
   zoomHint: "Click or press Z to toggle 100% zoom. Drag to pan.",
   preview: "Preview (Enter)",
   close: "Close (Esc)",
+  help: (label: string) => `Help for ${label}`,
   previous: "Previous (←)",
   next: "Next (→)",
   loadingPreview: "Loading preview…",

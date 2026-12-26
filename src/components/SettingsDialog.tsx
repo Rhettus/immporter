@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle2, CircleAlert, KeyRound, Loader2, X } from "
 import { api, ImmichSettings, ImmichTestResult } from "../api";
 import { EMPTY, insecureRemote, serverChanged, suggestPrefix } from "../immich-form";
 import { useStore } from "../store";
-import { Overlay, Section, Toggle } from "./ui";
+import { Overlay, Card, Toggle } from "./ui";
 
 export default function SettingsDialog() {
   const open = useStore((s) => s.settingsOpen);
@@ -94,14 +94,14 @@ export default function SettingsDialog() {
   return (
     <Overlay width={540}>
       <div className="mb-4 flex items-center justify-between">
-        <h2 className="text-base font-semibold">Settings</h2>
-        <button className="text-text-secondary hover:text-text-primary" onClick={() => setOpen(false)}>
+        <h2>Settings</h2>
+        <button type="button" aria-label="Close" className="im-tool" onClick={() => setOpen(false)}>
           <X size={18} />
         </button>
       </div>
 
       <div className="space-y-5">
-        <Section title="Immich">
+        <Card title="Immich">
           <Toggle
             label="Check my Immich library for duplicates"
             hint="Photos that are new locally are looked up in Immich. Matches are treated as duplicates."
@@ -116,10 +116,10 @@ export default function SettingsDialog() {
                 spellCheck={false}
                 placeholder="https://photos.example.com"
                 onChange={(e) => update({ url: e.target.value })}
-                className="input"
+                className="im-field"
               />
               {insecureRemote(form.url) && (
-                <p className="flex items-center gap-1.5 text-[11px] text-warning">
+                <p className="flex items-center gap-1.5 text-[12px] text-warning">
                   <AlertTriangle size={11} /> Plain http: the API key is sent unencrypted over the internet.
                 </p>
               )}
@@ -132,10 +132,10 @@ export default function SettingsDialog() {
                   value={apiKey}
                   placeholder={newServer ? "API key for this server" : hasKey ? "New API key" : "Paste API key"}
                   onChange={(e) => setApiKey(e.target.value)}
-                  className="input font-mono"
+                  className="im-field"
                 />
               ) : (
-                <div className="flex items-center gap-2 rounded-md border border-border-color bg-surface px-2 py-1.5">
+                <div className="im-field flex items-center gap-2">
                   <KeyRound size={13} className="text-text-secondary" />
                   <span className="flex-1 text-text-secondary">Saved in the system keychain</span>
                   <button className="text-[12px] hover:text-text-primary" onClick={() => setReplacingKey(true)}>
@@ -147,11 +147,11 @@ export default function SettingsDialog() {
                 </div>
               )}
               {newServer ? (
-                <p className="text-[11px] text-warning">The saved key is for another server. Enter the key for this one.</p>
+                <p className="text-[12px] text-warning">The saved key is for another server. Enter the key for this one.</p>
               ) : newCerts ? (
-                <p className="text-[11px] text-warning">Enter the API key again to change the certificate setting.</p>
+                <p className="text-[12px] text-warning">Enter the API key again to change the certificate setting.</p>
               ) : null}
-              <p className="text-[11px] leading-relaxed text-text-secondary">
+              <p className="text-[12px] leading-relaxed text-text-secondary">
                 In Immich, open <b>Account Settings → API Keys</b> and create a key with only the{" "}
                 <code className="rounded bg-bg-primary px-1 text-text-primary">{permission}</code> permission. The
                 importer only searches your library; it never changes anything in Immich.
@@ -169,7 +169,7 @@ export default function SettingsDialog() {
               <button
                 onClick={runTest}
                 disabled={testing || !form.url || (keyRequired && !keyToSend)}
-                className="shrink-0 whitespace-nowrap rounded-md bg-surface px-3 py-1.5 hover:bg-card-active disabled:opacity-40"
+                className="im-btn shrink-0"
               >
                 {testing ? (
                   <span className="flex items-center gap-2">
@@ -197,10 +197,10 @@ export default function SettingsDialog() {
                       spellCheck={false}
                       placeholder="/mnt/photos"
                       onChange={(e) => update({ pathPrefix: e.target.value })}
-                      className="input font-mono"
+                      className="im-field"
                     />
                     {suggestion && suggestion !== prefix && (
-                      <p className="text-[11px] text-text-secondary">
+                      <p className="text-[12px] text-text-secondary">
                         Immich stores paths like <code className="text-text-primary">{test?.samplePath}</code>.{" "}
                         <button className="underline hover:text-text-primary" onClick={() => update({ pathPrefix: suggestion })}>
                           Use {suggestion}
@@ -208,27 +208,27 @@ export default function SettingsDialog() {
                       </p>
                     )}
                   </Field>
-                  <div className="rounded-md bg-surface px-3 py-2">
-                    <div className="section-title mb-1">Expected Immich path</div>
-                    <div className="break-all font-mono text-[11px]">{expectedPath}</div>
+                  <div className="rounded-[9px] bg-surface px-3 py-2">
+                    <div className="im-label mb-1">Expected Immich path</div>
+                    <div className="break-all text-[12px]">{expectedPath}</div>
                     {!prefix && (
-                      <p className="mt-1 text-[11px] text-text-secondary">Without a prefix, only the end of the path is compared.</p>
+                      <p className="mt-1 text-[12px] text-text-secondary">Without a prefix, only the end of the path is compared.</p>
                     )}
                   </div>
                 </>
               )}
             </div>
           </div>
-        </Section>
+        </Card>
       </div>
 
       {error && <p className="mt-4 text-[12px] text-danger">{error}</p>}
-      <div className="mt-5 flex justify-end gap-2">
-        <button className="rounded-md bg-surface px-4 py-1.5 hover:bg-card-active" onClick={() => setOpen(false)}>
+      <div className="im-modal-foot">
+        <button className="im-btn" onClick={() => setOpen(false)}>
           Cancel
         </button>
         <button
-          className="rounded-md bg-accent px-4 py-1.5 font-semibold text-button-text disabled:bg-card-active disabled:text-text-secondary"
+          className="im-btn primary"
           disabled={saving || (form.enabled && (!form.url || (!hasKey && !apiKey.trim())))}
           onClick={save}
         >
