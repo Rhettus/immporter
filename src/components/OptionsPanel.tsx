@@ -1,24 +1,26 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import { Cloud, CloudOff, Database, FolderInput, Loader2, RefreshCw, Settings } from "lucide-react";
-import { api, formatBytes } from "../api";
+import { api } from "../api";
+import { formatBytes, formatNumber } from "../format";
+import { errorText, type ImportTextKey } from "../importTexts";
 import { useStore } from "../store";
 import { TokenPattern } from "./TokenPattern";
 import { ImportLabelsContext } from "../importLabels";
 import { Card, Toggle } from "./ui";
 
-const FOLDER_PRESETS = [
-  { label: "Year / Month name", value: "{YYYY}/{MMMM}", hint: "2026/October" },
-  { label: "Year / Month", value: "{YYYY}/{MM}", hint: "2026/10" },
-  { label: "Year / Date", value: "{YYYY}/{YYYY}-{MM}-{DD}", hint: "2026/2026-10-05" },
-  { label: "Year / Month / Day", value: "{YYYY}/{MM}/{DD}", hint: "2026/10/05" },
-  { label: "Flat (no folders)", value: "", hint: "" },
+const FOLDER_PRESETS: { label: ImportTextKey; value: string }[] = [
+  { label: "folderMonthName", value: "{YYYY}/{MMMM}" },
+  { label: "folderMonth", value: "{YYYY}/{MM}" },
+  { label: "folderDate", value: "{YYYY}/{YYYY}-{MM}-{DD}" },
+  { label: "folderDay", value: "{YYYY}/{MM}/{DD}" },
+  { label: "folderFlat", value: "" },
 ];
 
-const NAME_PRESETS = [
-  { label: "Original name", value: "{original}" },
-  { label: "Date_Time", value: "{YYYY}{MM}{DD}_{HH}{mm}{ss}" },
-  { label: "Date-Original", value: "{YYYY}{MM}{DD}-{original}" },
-  { label: "Date_Sequence", value: "{YYYY}-{MM}-{DD}_{seq}" },
+const NAME_PRESETS: { label: ImportTextKey; value: string }[] = [
+  { label: "nameOriginal", value: "{original}" },
+  { label: "nameDateTime", value: "{YYYY}{MM}{DD}_{HH}{mm}{ss}" },
+  { label: "nameDateOriginal", value: "{YYYY}{MM}{DD}-{original}" },
+  { label: "nameDateSequence", value: "{YYYY}-{MM}-{DD}_{seq}" },
 ];
 
 const TOKENS = ["filename", "datecaptured", "timecaptured", "year", "month", "day",
@@ -27,6 +29,7 @@ const TOKENS = ["filename", "datecaptured", "timecaptured", "year", "month", "da
 
 export default function OptionsPanel() {
   const labels = useContext(ImportLabelsContext);
+  const { text } = labels;
   const updatingMarks = useStore((s) => s.updatingMarks);
   const settings = useStore((s) => s.settings);
   const update = useStore((s) => s.updateSettings);
@@ -49,14 +52,14 @@ export default function OptionsPanel() {
   }, [settings.folderTpl, settings.nameTpl, firstSelected, items.length]);
 
   const chooseDest = async () => {
-    const dir = await api.pickDestination(settings.destRoot);
+    const dir = await api.pickDestination(text("pickDestTitle"), settings.destRoot);
     if (!dir) return;
     await refreshGranted();
     setDest(dir);
   };
 
   const chooseBackup = async () => {
-    const dir = await api.pickDestination(settings.backupRoot ?? settings.destRoot);
+    const dir = await api.pickDestination(text("pickBackupTitle"), settings.backupRoot ?? settings.destRoot);
     if (!dir) return;
     await refreshGranted();
     update({ backupRoot: dir });
@@ -84,8 +87,8 @@ export default function OptionsPanel() {
   return (
     <aside className="im-panel w-80 shrink-0">
       <div className="im-scroll">
-        <Card title="Destination" action={
-          <button type="button" title="Settings" aria-label="Settings" onClick={openSettings} className="im-tool">
+        <Card title={text("destination")} action={
+          <button type="button" title={text("settings")} aria-label={text("settings")} onClick={openSettings} className="im-tool">
             <Settings size={16} />
           </button>
         }>
@@ -95,15 +98,15 @@ export default function OptionsPanel() {
               value={settings.destRoot ?? ""}
               onChange={(e) => (e.target.value === "__browse" ? chooseDest() : setDest(e.target.value))}
             >
-              {!settings.destRoot && <option value="">Choose a folder…</option>}
+              {!settings.destRoot && <option value="">{text("chooseDest")}</option>}
               {grantedDests.map((d) => (
                 <option key={d} value={d}>
                   {d}
                 </option>
               ))}
-              <option value="__browse">Browse…</option>
+              <option value="__browse">{text("browseMore")}</option>
             </select>
-            <IconButton title="Browse" onClick={chooseDest}>
+            <IconButton title={text("browse")} onClick={chooseDest}>
               <FolderInput size={15} />
             </IconButton>
           </div>
@@ -130,7 +133,7 @@ export default function OptionsPanel() {
                       {d}
                     </option>
                   ))}
-                <option value="__browse">Browse…</option>
+                <option value="__browse">{text("browseMore")}</option>
               </select>
               <IconButton title={labels.backupBrowse} onClick={chooseBackup}>
                 <FolderInput size={15} />
@@ -139,7 +142,7 @@ export default function OptionsPanel() {
           )}
         </Card>
 
-        <Card title="Folder structure">
+        <Card title={text("folderStructure")}>
           <select
             className="im-field"
             value={folderPreset ? settings.folderTpl : "__custom"}
@@ -147,15 +150,15 @@ export default function OptionsPanel() {
           >
             {FOLDER_PRESETS.map((p) => (
               <option key={p.label} value={p.value}>
-                {p.label}
+                {text(p.label)}
               </option>
             ))}
-            <option value="__custom">Custom…</option>
+            <option value="__custom">{text("custom")}</option>
           </select>
           <TemplateInput value={settings.folderTpl} onChange={(v) => update({ folderTpl: v })} placeholder="{YYYY}/{MMMM}" label={labels.folder} suggestionsLabel={labels.suggestions} />
         </Card>
 
-        <Card title="File naming">
+        <Card title={text("fileNaming")}>
           <select
             className="im-field"
             value={namePreset ? settings.nameTpl : "__custom"}
@@ -163,14 +166,14 @@ export default function OptionsPanel() {
           >
             {NAME_PRESETS.map((p) => (
               <option key={p.label} value={p.value}>
-                {p.label}
+                {text(p.label)}
               </option>
             ))}
-            <option value="__custom">Custom…</option>
+            <option value="__custom">{text("custom")}</option>
           </select>
           <TemplateInput value={settings.nameTpl} onChange={(v) => update({ nameTpl: v })} placeholder="{original}" label={labels.filename} suggestionsLabel={labels.suggestions} />
           <div>
-            <div className="im-label mb-1">Example</div>
+            <div className="im-label mb-1">{text("example")}</div>
             <div className="im-hint [overflow-wrap:anywhere]">
               {settings.destRoot ? wrapAtSeparators(settings.destRoot + sep, sep) : null}
               <span className="text-text-primary">{wrapAtSeparators(example, sep)}</span>
@@ -187,22 +190,22 @@ export default function OptionsPanel() {
           />
         </Card>
 
-        <Card title="Duplicates">
+        <Card title={text("duplicates")}>
           <Toggle
-            label="Import duplicates"
-            hint="Import photos found in Immich, or imported before to a folder that still has them. Photos already in the destination are never copied twice."
+            label={text("importDuplicates")}
+            hint={text("importDuplicatesHint")}
             checked={settings.importDuplicates}
             onChange={(v) => update({ importDuplicates: v })}
           />
           <Toggle
-            label="Import previously deleted"
-            hint="Photos imported before whose copy is gone and that aren't in your library or Immich were probably deleted on purpose. Turn on to import them again."
+            label={text("importDeleted")}
+            hint={text("importDeletedHint")}
             checked={settings.importDeleted}
             onChange={(v) => update({ importDeleted: v })}
           />
           <Toggle
-            label="Paranoid verification"
-            hint="Read every source file twice and compare, to catch flaky card reads. Slower."
+            label={text("paranoid")}
+            hint={text("paranoidHint")}
             checked={settings.paranoid}
             onChange={(v) => update({ paranoid: v })}
           />
@@ -211,11 +214,11 @@ export default function OptionsPanel() {
       </div>
 
       <div className="im-panel-foot">
-        {importError && <p className="mb-2 px-1 text-[12px] text-danger">{importError}</p>}
+        {importError && <p className="mb-2 px-1 text-[12px] text-danger">{errorText(text, importError)}</p>}
         <button type="button" disabled={!canImport} onClick={() => startImport()} className="im-btn primary w-full">
-          {importing ? "Importing…" : pendingSelected > 0 ? `Checking ${pendingSelected}…` : "Import"}{" "}
+          {importing ? text("importing") : pendingSelected > 0 ? text("checkingWait", { count: formatNumber(pendingSelected) }) : text("import")}{" "}
           {!importing && pendingSelected === 0 && selected.size > 0 && (
-            <span className="font-medium opacity-65">{selected.size.toLocaleString()} · {formatBytes(selectedBytes)}</span>
+            <span className="font-medium opacity-65">{formatNumber(selected.size)} · {formatBytes(selectedBytes)}</span>
           )}
         </button>
       </div>
@@ -235,64 +238,66 @@ function wrapAtSeparators(path: string, sep: string) {
 }
 
 function ImmichStatusLine() {
+  const { text } = useContext(ImportLabelsContext);
   const status = useStore((s) => s.immichStatus);
   const immich = useStore((s) => s.immich);
   const openSettings = useStore((s) => s.openSettings);
   const loadImmich = useStore((s) => s.loadImmich);
   let icon = <CloudOff size={12} />;
-  let text = "Immich: not set up";
+  let line = text("immichOff");
   let tone = "text-text-secondary";
   if (immich?.enabled) {
     if (status.state === "testing") {
       icon = <Loader2 size={12} className="animate-spin" />;
-      text = "Immich: connecting…";
+      line = text("immichConnecting");
     } else if (status.state === "ok") {
       icon = <Cloud size={12} />;
-      text = `Immich: connected${status.version ? ` · v${status.version}` : ""}`;
+      line = `${text("immichOn")}${status.version ? ` · v${status.version}` : ""}`;
     } else if (status.state === "error") {
-      text = `Immich: ${status.error}`;
+      line = text("immichError", { error: status.error ? errorText(text, status.error) : text("errUnknown") });
       tone = "text-danger";
     }
   }
   return (
     <div className={`flex items-start gap-2 pt-1 text-[12px] ${tone}`}>
       <span className="mt-px">{icon}</span>
-      <span className="flex-1">{text}</span>
+      <span className="flex-1">{line}</span>
       {status.state === "error" && immich?.enabled && (
         <button className="im-link" onClick={() => loadImmich()}>
-          Retry
+          {text("retry")}
         </button>
       )}
       <button className="im-link" onClick={openSettings}>
-        {immich?.enabled ? "Settings" : "Set up"}
+        {text(immich?.enabled ? "settings" : "setUp")}
       </button>
     </div>
   );
 }
 
 function DestStatus() {
+  const { text } = useContext(ImportLabelsContext);
   const destIndex = useStore((s) => s.destIndex);
   const destRoot = useStore((s) => s.settings.destRoot);
-  if (!destRoot) return <p className="text-[12px] text-text-secondary">Choose where photos will be copied to.</p>;
+  if (!destRoot) return <p className="text-[12px] text-text-secondary">{text("destNeeded")}</p>;
   const busy = destIndex && (destIndex.phase === "walking" || destIndex.phase === "hashing");
-  let text = "";
-  if (!destIndex) text = "Indexing library…";
-  else if (destIndex.phase === "walking") text = `Indexing library… ${destIndex.done.toLocaleString()} photos`;
-  else if (destIndex.phase === "hashing") text = `Hashing library ${destIndex.done.toLocaleString()} / ${destIndex.total.toLocaleString()}`;
-  else if (destIndex.phase === "ready") text = `${destIndex.total.toLocaleString()} photos in library`;
-  else if (destIndex.phase === "missing") text = "Folder not found";
-  else text = destIndex.error ?? "Index error";
+  let line = "";
+  if (!destIndex) line = text("indexing");
+  else if (destIndex.phase === "walking") line = text("indexingCount", { n: destIndex.done, count: formatNumber(destIndex.done) });
+  else if (destIndex.phase === "hashing") line = text("hashing", { done: formatNumber(destIndex.done), total: formatNumber(destIndex.total) });
+  else if (destIndex.phase === "ready") line = text("inLibrary", { n: destIndex.total, count: formatNumber(destIndex.total) });
+  else if (destIndex.phase === "missing") line = text("folderMissing");
+  else line = destIndex.error ? errorText(text, destIndex.error) : text("indexError");
   return (
     <div className="flex items-center gap-2 text-[12px] text-text-tertiary">
       {busy || !destIndex ? <Loader2 size={12} className="animate-spin" /> : <Database size={12} />}
-      <span className="flex-1">{text}</span>
+      <span className="flex-1">{line}</span>
       <button
         className="im-link flex items-center gap-1"
         disabled={!!busy}
-        title="Re-scan and hash every photo in the destination"
+        title={text("rebuildHint")}
         onClick={() => api.rebuildDestIndex()}
       >
-        <RefreshCw size={11} /> Rebuild
+        <RefreshCw size={11} /> {text("rebuild")}
       </button>
     </div>
   );

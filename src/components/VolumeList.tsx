@@ -1,11 +1,13 @@
 import { useContext, useEffect, useState } from "react";
 import { Camera, CardSim, ChevronRight, Folder, FolderOpen, HardDrive } from "lucide-react";
-import { api, FolderEntry, formatBytes, Volume } from "../api";
+import { api, FolderEntry, Volume } from "../api";
+import { formatBytes } from "../format";
 import { ImportLabelsContext } from "../importLabels";
 import { useStore } from "../store";
 import { Card, Toggle } from "./ui";
 
 export default function VolumeList() {
+  const { text } = useContext(ImportLabelsContext);
   const volumes = useStore((s) => s.volumes);
   const source = useStore((s) => s.source);
   const openSource = useStore((s) => s.openSource);
@@ -18,7 +20,7 @@ export default function VolumeList() {
   const update = useStore((s) => s.updateSettings);
 
   const chooseFolder = async () => {
-    const dir = await api.pickSource();
+    const dir = await api.pickSource(text("pickSourceTitle"));
     if (dir) openSource(dir);
   };
 
@@ -27,9 +29,9 @@ export default function VolumeList() {
   return (
     <aside className="im-panel w-64 shrink-0">
       <div className="im-scroll">
-        <Card title="Source">
+        <Card title={text("source")}>
           <div className="-mx-2 space-y-0.5">
-            {volumes.length === 0 && <p className="im-hint px-2">Insert an SD card or connect a camera.</p>}
+            {volumes.length === 0 && <p className="im-hint px-2">{text("insertCard")}</p>}
             {volumes.map((v) => (
               <VolumeNode key={v.mountPoint} volume={v} disabled={busy} />
             ))}
@@ -41,25 +43,25 @@ export default function VolumeList() {
             )}
           </div>
           <button type="button" onClick={chooseFolder} disabled={busy} className="im-add">
-            <FolderOpen size={15} /> Choose folder…
+            <FolderOpen size={15} /> {text("chooseFolder")}
           </button>
           <Toggle
-            label="Include subfolders"
-            hint="When a folder is picked, also show photos in the folders inside it. Picking a whole card always includes everything."
+            label={text("includeSubfolders")}
+            hint={text("includeSubfoldersHint")}
             checked={includeSubfolders}
             disabled={busy}
             onChange={(v) => update({ includeSubfolders: v })}
           />
           <Toggle
-            label="Include videos"
-            hint="Show and import video clips (MOV, MP4, MTS, AVI), including Sony's PRIVATE/M4ROOT folder."
+            label={text("includeVideos")}
+            hint={text("includeVideosHint")}
             checked={includeVideos}
             disabled={busy}
             onChange={(v) => update({ includeVideos: v })}
           />
           <Toggle
-            label="Skip _Rejected folders"
-            hint="Leave out FastRawViewer's _Rejected folders. Picking _Rejected itself still shows its photos."
+            label={text("skipRejected")}
+            hint={text("skipRejectedHint")}
             checked={skipRejected}
             disabled={busy}
             onChange={(v) => update({ skipRejected: v })}
@@ -74,6 +76,7 @@ function VolumeNode({ volume: v, disabled }: { volume: Volume; disabled: boolean
   const source = useStore((s) => s.source);
   const openSource = useStore((s) => s.openSource);
   const labels = useContext(ImportLabelsContext);
+  const { text } = labels;
   const isGphoto2 = v.fileSystem === "gphoto2";
   const isCamera = Boolean(v.isCamera) || isGphoto2;
   const isCard = v.hasDcim || v.removable;
@@ -100,7 +103,7 @@ function VolumeNode({ volume: v, disabled }: { volume: Volume; disabled: boolean
             {v.total > 0 || !isCamera ? (
               <>
                 <div className="mt-0.5 text-[11px] text-text-secondary">
-                  {formatBytes(v.total - v.available)} of {formatBytes(v.total)}
+                  {text("usedOf", { used: formatBytes(v.total - v.available), total: formatBytes(v.total) })}
                   {v.hasDcim && " · DCIM"}
                 </div>
                 <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-surface">
@@ -204,11 +207,12 @@ function FolderNode({
 }
 
 function Chevron({ expanded, onClick }: { expanded: boolean; onClick: () => void }) {
+  const { text } = useContext(ImportLabelsContext);
   return (
     <button
       onClick={onClick}
       className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-text-secondary hover:text-text-primary"
-      title={expanded ? "Collapse" : "Show folders"}
+      title={text(expanded ? "collapse" : "expand")}
     >
       <ChevronRight size={14} className={`transition-transform ${expanded ? "rotate-90" : "rtl:rotate-180"}`} />
     </button>

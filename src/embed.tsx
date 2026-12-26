@@ -7,6 +7,7 @@ import SettingsDialog from "./components/SettingsDialog";
 import { useStore } from "./store";
 import { defaultImportLabels, ImportLabelsContext, type ImportLabels } from "./importLabels";
 import type { Summary } from "./api";
+import { setLocale } from "./format";
 import "./embed.css";
 
 export type ImportResult = {
@@ -27,6 +28,7 @@ export function ImmporterView({ onOpenSettings, onImportDone, onShowImported, la
   /** Adds "Show in <host>" to the import summary. */
   onShowImported?: (r: ImportResult) => void;
 }) {
+  setLocale(labels?.locale);
   const result = (): ImportResult => {
     const s = useStore.getState();
     return { summary: s.summary!, root: s.importRoot, dirs: s.importedDirs, files: s.importedFiles };

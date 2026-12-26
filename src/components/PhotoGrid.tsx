@@ -1,7 +1,9 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, CheckSquare, ChevronRight, Eye, EyeOff, Images, Loader2, Maximize2, Square } from "lucide-react";
-import { api, formatBytes, ItemView, SortBy, Volume } from "../api";
+import { formatBytes, formatNumber } from "../format";
+import { errorText } from "../importTexts";
+import { api, ItemView, SortBy, Volume } from "../api";
 import { Filter, useStore } from "../store";
 import { ImportLabelsContext } from "../importLabels";
 import { photoToShow } from "../lightbox";
@@ -14,6 +16,7 @@ const LABEL_H = 42;
 
 export default function PhotoGrid() {
   const labels = useContext(ImportLabelsContext);
+  const { text } = labels;
   const updatingMarks = useStore((s) => s.updatingMarks);
   const items = useStore((s) => s.items);
   const gen = useStore((s) => s.gen);
@@ -238,20 +241,20 @@ export default function PhotoGrid() {
   }, [lightboxId, visibleIds, items, highlightAll, clearHighlight, toggleHighlighted, setPrecullMarks]);
 
   const filters: [Filter, string, number][] = [
-    ["all", "All", items.length],
-    ["new", "New", counts.fresh],
+    ["all", text("all"), items.length],
+    ["new", text("new"), counts.fresh],
     ...(counts.marked > 0 || filter === "marked" ? [["marked", labels.filterMarked, counts.marked] as [Filter, string, number]] : []),
     ...(counts.rejected > 0 || filter === "rejected" ? [["rejected", labels.filterRejected, counts.rejected] as [Filter, string, number]] : []),
-    ["duplicates", "Duplicates", counts.dupes],
+    ["duplicates", text("duplicates"), counts.dupes],
   ];
 
   return (
     <>
       <header className="im-topbar">
-        <div className="im-segmented" role="group" aria-label="Show">
+        <div className="im-segmented" role="group" aria-label={text("show")}>
           {filters.map(([value, label, count]) => (
             <button key={value} type="button" aria-pressed={filter === value} className={filter === value ? "active" : ""} onClick={() => setFilter(value)}>
-              {label} <span className="count">{count.toLocaleString()}</span>
+              {label} <span className="count">{formatNumber(count)}</span>
             </button>
           ))}
         </div>
@@ -260,34 +263,34 @@ export default function PhotoGrid() {
           onClick={() => updateSettings({ hideDuplicates: !hideDuplicates })}
           disabled={filter !== "all"}
           aria-pressed={hideDuplicates}
-          aria-label={hideDuplicates ? "Show duplicates" : "Hide duplicates"}
-          title={hideDuplicates ? `Show duplicates (${counts.dupes} hidden)` : "Hide duplicates"}
+          aria-label={text(hideDuplicates ? "showDuplicates" : "hideDuplicates")}
+          title={hideDuplicates ? text("showDuplicatesCount", { count: formatNumber(counts.dupes) }) : text("hideDuplicates")}
           className={`im-tool ${hideDuplicates && filter === "all" ? "pressed" : ""}`}
         >
           {hideDuplicates ? <EyeOff size={16} /> : <Eye size={16} />}
         </button>
         {counts.checking > 0 && !scanning && (
           <span className="flex items-center gap-1.5 whitespace-nowrap text-[12px] text-text-secondary">
-            <Loader2 size={13} className="animate-spin" /> Checking {counts.checking}
+            <Loader2 size={13} className="animate-spin" /> {text("checkingCount", { count: formatNumber(counts.checking) })}
           </span>
         )}
         <div className="ms-auto flex items-center gap-1">
           <select
             value={sortBy}
             onChange={(e) => updateSettings({ sortBy: e.target.value as SortBy })}
-            title="Sort order"
-            aria-label="Sort order"
+            title={text("sortOrder")}
+            aria-label={text("sortOrder")}
             className="im-field w-auto"
           >
-            <option value="capture">Capture time</option>
-            <option value="name">File name</option>
-            <option value="folder">Folder</option>
+            <option value="capture">{text("sortCapture")}</option>
+            <option value="name">{text("sortName")}</option>
+            <option value="folder">{text("sortFolder")}</option>
           </select>
           <button
             type="button"
             onClick={() => updateSettings({ sortDesc: !sortDesc })}
-            aria-label={sortDesc ? "Descending" : "Ascending"}
-            title={sortDesc ? "Descending" : "Ascending"}
+            aria-label={text(sortDesc ? "descending" : "ascending")}
+            title={text(sortDesc ? "descending" : "ascending")}
             className="im-tool"
           >
             {sortDesc ? <ArrowDown size={16} /> : <ArrowUp size={16} />}
@@ -335,12 +338,12 @@ export default function PhotoGrid() {
         }}
       >
         {!source && (
-          <Empty icon={<Images size={40} />} text="Select a card or folder on the left to see its photos." />
+          <Empty icon={<Images size={40} />} text={text("noSource")} />
         )}
-        {source && scanning && <Empty icon={<Loader2 size={32} className="animate-spin" />} text="Reading card…" />}
-        {source && scanError && <Empty icon={<Images size={40} />} text={scanError} />}
+        {source && scanning && <Empty icon={<Loader2 size={32} className="animate-spin" />} text={text("reading")} />}
+        {source && scanError && <Empty icon={<Images size={40} />} text={errorText(text, scanError)} />}
         {source && !scanning && !scanError && items.length === 0 && (
-          <Empty icon={<Images size={40} />} text="No photos found here." />
+          <Empty icon={<Images size={40} />} text={text("noPhotos")} />
         )}
         {visible.length > 0 && (
           <div style={{ height: virt.getTotalSize() + pad * 2, position: "relative" }}>
@@ -361,12 +364,12 @@ export default function PhotoGrid() {
       <footer className="im-toolbar">
         <div className="flex min-w-0 items-center gap-1">
           <span className="truncate pe-2 tabular-nums">
-            {selected.size.toLocaleString()} checked · {formatBytes(selectedBytes)}
+            {text("checked", { n: selected.size, count: formatNumber(selected.size) })} · {formatBytes(selectedBytes)}
           </span>
-          <button type="button" className="im-tool" onClick={() => selectAll(visibleIds)} aria-label="Check all" title="Check every photo shown">
+          <button type="button" className="im-tool" onClick={() => selectAll(visibleIds)} aria-label={text("checkAll")} title={text("checkAllHint")}>
             <CheckSquare size={16} />
           </button>
-          <button type="button" className="im-tool" onClick={selectNone} aria-label="Uncheck all" title="Uncheck every photo">
+          <button type="button" className="im-tool" onClick={selectNone} aria-label={text("uncheckAll")} title={text("uncheckAllHint")}>
             <Square size={16} />
           </button>
         </div>
@@ -377,13 +380,13 @@ export default function PhotoGrid() {
           value={tileSize}
           onChange={(e) => updateSettings({ tileSize: Number(e.target.value) })}
           className="im-range w-28"
-          aria-label="Thumbnail size"
-          title="Thumbnail size"
+          aria-label={text("thumbSize")}
+          title={text("thumbSize")}
         />
         <div className="flex min-w-0 justify-end">
           {highlighted.size > 1 && (
-            <span className="truncate" title="A checkbox click (or Space) applies to all highlighted photos. Esc clears.">
-              {highlighted.size.toLocaleString()} highlighted
+            <span className="truncate" title={text("highlightedHint")}>
+              {text("highlighted", { n: highlighted.size, count: formatNumber(highlighted.size) })}
             </span>
           )}
         </div>
@@ -430,6 +433,7 @@ function sortItems(v: ItemView[], by: SortBy, desc: boolean): ItemView[] {
 
 /** `OM SYSTEM › DCIM › 100OMSYS › _Selected` */
 function Breadcrumb({ source, volumes, count }: { source: string; volumes: Volume[]; count: number }) {
+  const { text } = useContext(ImportLabelsContext);
   const vol = volumes
     .filter((v) => source === v.mountPoint || source.startsWith(v.mountPoint + "/"))
     .sort((a, b) => b.mountPoint.length - a.mountPoint.length)[0];
@@ -444,7 +448,7 @@ function Breadcrumb({ source, volumes, count }: { source: string; volumes: Volum
           <span className={i === parts.length - 1 ? "text-text-primary" : ""}>{p}</span>
         </span>
       ))}
-      <span className="ms-1 text-text-tertiary">· {count.toLocaleString()} shown</span>
+      <span className="ms-1 text-text-tertiary">· {text("shown", { n: count, count: formatNumber(count) })}</span>
     </div>
   );
 }

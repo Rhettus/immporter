@@ -1,8 +1,10 @@
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { CheckCircle2, CircleAlert, FolderOpen, X } from "lucide-react";
 import { useContext } from "react";
-import { api, formatBytes, formatDuration } from "../api";
+import { api } from "../api";
+import { formatBytes, formatDuration, formatNumber } from "../format";
 import { ImportLabelsContext } from "../importLabels";
+import { errorText } from "../importTexts";
 import { useStore } from "../store";
 import { Overlay } from "./ui";
 
@@ -17,6 +19,7 @@ export default function ImportProgressDialog() {
   const startImport = useStore((s) => s.startImport);
   const dismiss = useStore((s) => s.dismissSummary);
   const labels = useContext(ImportLabelsContext);
+  const { text } = labels;
   const backupFailures = useStore((s) => s.backupFailures);
 
   if (!importing && !summary) return null;
@@ -27,22 +30,25 @@ export default function ImportProgressDialog() {
     const eta = p && p.bytesPerSec > 0 ? (p.bytesTotal - p.bytesDone) / p.bytesPerSec : NaN;
     return (
       <Overlay>
-        <h2>Importing</h2>
-        <p className="mt-1 truncate text-text-secondary">{p?.current ? `Copying and verifying ${p.current}` : "Preparing…"}</p>
+        <h2>{text("importingTitle")}</h2>
+        <p className="mt-1 truncate text-text-secondary">{p?.current ? text("copying", { file: p.current }) : text("preparing")}</p>
         <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-surface">
           <div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${frac * 100}%` }} />
         </div>
         <div className="mt-2 flex justify-between text-[12px] text-text-secondary">
           <span>
-            {p?.filesDone ?? 0} / {p?.filesTotal ?? 0} files · {formatBytes(p?.bytesDone ?? 0)} of {formatBytes(p?.bytesTotal ?? 0)}
+            {text("filesProgress", {
+              done: formatNumber(p?.filesDone ?? 0), total: formatNumber(p?.filesTotal ?? 0),
+              bytes: formatBytes(p?.bytesDone ?? 0), bytesTotal: formatBytes(p?.bytesTotal ?? 0),
+            })}
           </span>
           <span>
-            {p ? `${formatBytes(p.bytesPerSec)}/s · ${formatDuration(eta)} left` : ""}
+            {p && text("timeLeft", { speed: formatBytes(p.bytesPerSec), time: formatDuration(eta) })}
           </span>
         </div>
         <div className="im-modal-foot">
           <button className="im-btn" onClick={() => api.cancelImport()}>
-            Cancel
+            {text("cancel")}
           </button>
         </div>
       </Overlay>
@@ -61,21 +67,23 @@ export default function ImportProgressDialog() {
         )}
         <div className="flex-1">
           <h2>
-            {s.cancelled ? "Import cancelled" : s.failed > 0 ? "Import finished with errors" : "Import complete"}
+            {text(s.cancelled ? "cancelled" : s.failed > 0 ? "finishedErrors" : "complete")}
           </h2>
           <p className="mt-1 text-text-secondary">
-            {formatBytes(s.bytes)} in {formatDuration(s.seconds)}. Every copied file was verified by hash.
+            {text("took", { bytes: formatBytes(s.bytes), time: formatDuration(s.seconds) })}
+            <br />
+            {text("verified")}
           </p>
         </div>
-        <button type="button" aria-label="Close" className="im-tool" onClick={dismiss}>
+        <button type="button" aria-label={text("close")} className="im-tool" onClick={dismiss}>
           <X size={18} />
         </button>
       </div>
       <div className="mt-4 grid grid-cols-4 gap-2 text-center">
-        <Stat n={s.imported} label="Imported" />
-        <Stat n={s.alreadyPresent} label="Already there" />
-        <Stat n={s.skipped} label="Skipped" />
-        <Stat n={s.failed} label="Failed" danger={s.failed > 0} />
+        <Stat n={s.imported} label={text("statImported")} />
+        <Stat n={s.alreadyPresent} label={text("statPresent")} />
+        <Stat n={s.skipped} label={text("statSkipped")} />
+        <Stat n={s.failed} label={text("statFailed")} danger={s.failed > 0} />
       </div>
       {(s.backupCopied > 0 || s.backupFailed > 0) && (
         <p className={`mt-3 text-[12px] ${s.backupFailed > 0 ? "text-danger" : "text-text-secondary"}`}>
@@ -87,7 +95,7 @@ export default function ImportProgressDialog() {
           {[...backupFailures.entries()].map(([id, e]) => (
             <li key={id}>
               <span className="font-medium">{items[id]?.name}</span>
-              <span className="text-text-secondary"> — {labels.backupFailedFile}: {e}</span>
+              <span className="text-text-secondary"> — {labels.backupFailedFile}: {errorText(text, e)}</span>
             </li>
           ))}
         </ul>
@@ -97,7 +105,7 @@ export default function ImportProgressDialog() {
           {failed.map(([id, o]) => (
             <li key={id}>
               <span className="font-medium">{items[id]?.name}</span>
-              <span className="text-text-secondary"> — {o.error}</span>
+              <span className="text-text-secondary"> — {errorText(text, o.error ?? "")}</span>
             </li>
           ))}
         </ul>
@@ -108,7 +116,7 @@ export default function ImportProgressDialog() {
             className="im-btn"
             onClick={() => revealItemInDir(destRoot)}
           >
-            <FolderOpen size={14} /> Show in folder
+            <FolderOpen size={14} /> {text("showInFolder")}
           </button>
         )}
         {s.failedItems.length > 0 && (
@@ -116,7 +124,7 @@ export default function ImportProgressDialog() {
             className="im-btn"
             onClick={() => startImport(s.failedItems)}
           >
-            Retry failed
+            {text("retryFailed")}
           </button>
         )}
         {showImported && s.imported + s.alreadyPresent > 0 ? (
@@ -127,11 +135,11 @@ export default function ImportProgressDialog() {
               showImported();
             }}
           >
-            Show in Immage
+            {text("showInHost")}
           </button>
         ) : (
           <button className="im-btn primary" onClick={dismiss}>
-            Done
+            {text("done")}
           </button>
         )}
       </div>
@@ -143,7 +151,7 @@ export default function ImportProgressDialog() {
 function Stat({ n, label, danger }: { n: number; label: string; danger?: boolean }) {
   return (
     <div className="im-stat">
-      <div className={`text-lg font-semibold ${danger ? "text-danger" : ""}`}>{n}</div>
+      <div className={`text-lg font-semibold ${danger ? "text-danger" : ""}`}>{formatNumber(n)}</div>
       <div className="text-[12px] text-text-secondary">{label}</div>
     </div>
   );

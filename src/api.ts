@@ -49,7 +49,7 @@ export type ImmichStatus =
   | { state: "off" }
   | { state: "testing" }
   | { state: "ok"; version?: string | null }
-  | { state: "error"; error: string };
+  | { state: "error"; error: string | null };
 
 export interface Volume {
   name: string;
@@ -220,9 +220,9 @@ export const api = {
   saveVideoThumb: (gen: number, itemId: number, jpegBase64: string) =>
     invoke<void>("save_video_thumb", { gen, itemId, jpegBase64 }),
   /** Open the folder dialog (in the backend) and grant what is chosen for reading. */
-  pickSource: () => invoke<string | null>("pick_source"),
+  pickSource: (title: string) => invoke<string | null>("pick_source", { title }),
   /** Open the folder dialog (in the backend) and grant what is chosen for importing into. */
-  pickDestination: (defaultPath: string | null) => invoke<string | null>("pick_destination", { defaultPath }),
+  pickDestination: (title: string, defaultPath: string | null) => invoke<string | null>("pick_destination", { title, defaultPath }),
   listGrantedDestinations: () => invoke<string[]>("list_granted_destinations"),
   forgetDestination: (path: string) => invoke<void>("forget_destination", { path }),
   listFolders: (path: string) => invoke<FolderEntry[]>("list_folders", { path }),
@@ -290,25 +290,4 @@ export function resolutionLabel(w: number | null, h: number | null): string | nu
 
 export function on<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(event, (e) => cb(e.payload));
-}
-
-export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
-}
-
-export function formatDuration(secs: number): string {
-  if (!isFinite(secs) || secs < 0) return "–";
-  const s = Math.round(secs);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${s % 60}s`;
-  return `${Math.floor(m / 60)}h ${m % 60}m`;
 }

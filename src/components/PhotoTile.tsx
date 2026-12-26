@@ -2,7 +2,9 @@ import { memo, useContext, type MouseEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AlertTriangle, Ban, Check, CircleAlert, Clock, Cloud, Copy, Film, Flag, ImageOff, Loader2, Maximize2, Play, Star, Trash2 } from "lucide-react";
 import { formatClipLength, ItemView, resolutionLabel, thumbUrl } from "../api";
+import { formatCapture } from "../format";
 import { ImportLabelsContext } from "../importLabels";
+import { errorText } from "../importTexts";
 import { selectable, useStore } from "../store";
 
 interface Props {
@@ -13,14 +15,9 @@ interface Props {
   onOpenLightbox: (id: number) => void;
 }
 
-function formatCapture(iso: string | null) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return d.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-}
-
 function PhotoTile({ item, size, visibleIds, onContextMenu, onOpenLightbox }: Props) {
   const labels = useContext(ImportLabelsContext);
+  const { text } = labels;
   const isSelected = useStore((s) => s.selected.has(item.id));
   const isHighlighted = useStore((s) => s.highlighted.has(item.id));
   const policy = useStore((s) => s.settings);
@@ -43,23 +40,23 @@ function PhotoTile({ item, size, visibleIds, onContextMenu, onOpenLightbox }: Pr
   const title = [
     `${item.dir ? item.dir + "/" : ""}${item.name}`,
     item.camera,
-    item.status === "in_destination" && existing ? `Already in destination: ${existing}` : null,
-    item.status === "duplicate" && existing ? `Previously imported to: ${existing}` : null,
+    item.status === "in_destination" && existing ? text("inDestination", { path: existing }) : null,
+    item.status === "duplicate" && existing ? text("importedTo", { path: existing }) : null,
     item.status === "deleted"
-      ? `Imported before${existing ? ` to ${existing}` : ""}, but that copy is gone and it isn't in your library or Immich. Probably deleted on purpose; turn on "Import previously deleted" to bring it back.`
+      ? existing ? text("deletedFrom", { path: existing }) : text("deletedBefore")
       : null,
     item.status === "in_immich" && immichMatch
-      ? `In Immich: ${immichMatch.originalPath}\nMatched by ${immichMatch.verified ? "file contents (SHA-1)" : "name, size and capture time"}\nDouble-click to open in Immich`
+      ? `${text("inImmichAt", { path: immichMatch.originalPath })}\n${text(immichMatch.verified ? "matchedContents" : "matchedDetails")}`
       : null,
     item.status !== "in_immich" && immichMatch
-      ? `Also in Immich: ${immichMatch.originalPath}\nDouble-click to open in Immich`
+      ? text("alsoInImmichAt", { path: immichMatch.originalPath })
       : null,
     ...(["duplicate", "in_immich", "in_destination"].includes(item.status)
       ? item.files
           .filter((f) => f.status === "new")
-          .map((f) => `${f.name} differs from the library copy (e.g. edit metadata written into it); the RAW is already there, so it is skipped`)
+          .map((f) => text("differs", { name: f.name }))
       : []),
-    outcome?.error,
+    outcome?.error && errorText(text, outcome.error),
   ]
     .filter(Boolean)
     .join("\n");
@@ -120,7 +117,7 @@ function PhotoTile({ item, size, visibleIds, onContextMenu, onOpenLightbox }: Pr
             role="checkbox"
             aria-checked={isSelected}
             aria-label={labels.includeInImport}
-            title={isHighlighted ? "Check or uncheck all highlighted photos" : isSelected ? "Don't import" : "Import"}
+            title={text(isHighlighted ? "checkHighlighted" : isSelected ? "uncheckOne" : "checkOne")}
             onClick={(e) => {
               e.stopPropagation();
               toggleCheck(item.id, visibleIds);
@@ -134,14 +131,14 @@ function PhotoTile({ item, size, visibleIds, onContextMenu, onOpenLightbox }: Pr
 
         <div className="absolute end-2 top-1 flex items-center gap-1">
           {item.status === "manually_imported" && <Badge icon={<Check size={11} />} text={labels.marked} />}
-          {item.status === "in_destination" && <Badge icon={<Copy size={11} />} text="In library" />}
-          {item.status === "duplicate" && <Badge icon={<Copy size={11} />} text="Imported" />}
-          {item.status === "deleted" && <Badge icon={<Trash2 size={11} />} text="Deleted" />}
+          {item.status === "in_destination" && <Badge icon={<Copy size={11} />} text={text("badgeLibrary")} />}
+          {item.status === "duplicate" && <Badge icon={<Copy size={11} />} text={text("badgeImported")} />}
+          {item.status === "deleted" && <Badge icon={<Trash2 size={11} />} text={text("badgeDeleted")} />}
           {immichMatch && (
             <button
               type="button"
-              title="Open in Immich"
-              aria-label="Open in Immich"
+              title={text("openImmich")}
+              aria-label={text("openImmich")}
               onClick={(e) => {
                 e.stopPropagation();
                 if (immichUrl) openUrl(`${immichUrl.replace(/\/+$/, "")}/photos/${immichMatch.assetId}`);
@@ -151,11 +148,11 @@ function PhotoTile({ item, size, visibleIds, onContextMenu, onOpenLightbox }: Pr
             >
               <Badge
                 icon={immichMatch.verified ? <Check size={11} strokeWidth={3} /> : <Cloud size={11} />}
-                text={item.status === "in_immich" ? "In Immich" : ""}
+                text={item.status === "in_immich" ? text("badgeImmich") : ""}
               />
             </button>
           )}
-          {item.status === "in_immich" && !immichMatch && <Badge icon={<Cloud size={11} />} text="In Immich" />}
+          {item.status === "in_immich" && !immichMatch && <Badge icon={<Cloud size={11} />} text={text("badgeImmich")} />}
         </div>
 
         <button
@@ -181,7 +178,7 @@ function PhotoTile({ item, size, visibleIds, onContextMenu, onOpenLightbox }: Pr
 
       <div className="im-tile-foot">
         {item.dateSource && item.dateSource !== "exif" && (
-          <span title={`No EXIF date; using file ${item.dateSource} time`}>
+          <span title={text(item.dateSource === "modified" ? "noExifModified" : "noExifCreated")}>
             <AlertTriangle size={10} className="text-warning" />
           </span>
         )}

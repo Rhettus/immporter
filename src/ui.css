@@ -38,11 +38,12 @@
   .im-tool:disabled { color: var(--app-text-tertiary); opacity: 0.6; }
   :is(.im-btn, .im-tool, .im-link, .im-segmented button, .im-row button, .im-field, .im-switch, .im-help):focus-visible { outline: 2px solid var(--app-highlight-ring); outline-offset: 1px; }
 
-  .im-segmented { display: flex; gap: 2px; padding: 3px; background: var(--app-bg-secondary); border: 1px solid var(--app-border-color); border-radius: 9px; box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.28); }
+  .im-segmented { display: flex; gap: 2px; padding: 3px; background: var(--app-bg-secondary); border: 1px solid var(--app-border-color); border-radius: 9px; box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.28); flex-wrap: wrap; max-width: 100%; }
   .im-segmented button { padding: 4px 8px; border-radius: 7px; font-size: 12px; font-weight: 500; white-space: nowrap; }
   .im-segmented button:hover:not(.active) { background: var(--app-card-active); }
   .im-segmented button.active { background: var(--app-accent); color: var(--app-button-text); box-shadow: 0 1px 2px rgb(0 0 0 / 0.28); }
   .im-segmented .count { opacity: 0.65; font-variant-numeric: tabular-nums; }
+  @media (max-width: 1240px) { .im-segmented button { padding-inline: 5px; } }
 
   .im-field { width: 100%; min-width: 0; padding: 6px 9px; background-color: var(--app-surface); border: 1px solid transparent; border-radius: 7px; color: var(--app-text-primary); outline: none; user-select: text; -webkit-user-select: text; }
   .im-field:focus { border-color: var(--app-highlight-ring); }
@@ -73,7 +74,7 @@
   .im-add:disabled { opacity: 0.45; }
 
   .im-topbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; }
-  .im-toolbar { display: grid; flex: none; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; min-height: 40px; margin: 0 8px 8px; padding: 4px 10px; background: var(--app-card); border-radius: 12px; color: var(--app-text-secondary); }
+  .im-toolbar { display: grid; flex: none; grid-template-columns: minmax(max-content, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; min-height: 40px; margin: 0 8px 8px; padding: 4px 10px; background: var(--app-card); border-radius: 12px; color: var(--app-text-secondary); }
   .im-grid { position: relative; flex: 1; min-height: 0; margin: 0 8px 8px; overflow-y: auto; background: var(--app-well); border-radius: 12px; }
 
   .im-tile { display: flex; flex-direction: column; background: var(--app-bg-secondary); border-radius: 6px; cursor: pointer; }
@@ -97,8 +98,8 @@
   .im-backdrop { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; background: rgb(0 0 0 / 0.55); }
   .im-modal { display: flex; flex-direction: column; max-width: calc(100vw - 32px); max-height: calc(100vh - 80px); overflow-y: auto; padding: 16px 18px; background: var(--app-bg-secondary); border-radius: 14px; box-shadow: 0 20px 60px rgb(0 0 0 / 0.6); }
   .im-modal h2 { font-size: 18px; font-weight: 700; }
-  .im-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 16px; }
-  .im-stat { padding: 8px; background: var(--app-card); border-radius: 9px; text-align: center; }
+  .im-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 16px; flex-wrap: wrap; }
+  .im-stat { padding: 8px 4px; background: var(--app-card); border-radius: 9px; text-align: center; overflow-wrap: anywhere; }
 
   .im-lightbox { display: flex; flex-direction: column; width: 90%; height: 90%; overflow: hidden; padding: 12px; background: var(--app-bg-secondary); border: 1px solid var(--app-border-color); border-radius: 12px; box-shadow: 0 16px 64px rgb(0 0 0 / 0.6); }
   .im-lightbox.full { width: 100%; height: 100%; border: 0; border-radius: 0; box-shadow: none; }

@@ -1,6 +1,11 @@
 import { createContext } from "react";
+import { englishText, type ImportText } from "./importTexts";
 
 export const defaultImportLabels = {
+  /** The language for numbers and dates; the system's when not given. */
+  locale: undefined as string | undefined,
+  /** Every other text (importTexts.ts). */
+  text: englishText as ImportText,
   usbCamera: "USB camera",
   mark: "Mark as imported",
   clear: "Clear imported mark",

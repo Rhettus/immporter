@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Ban, Check, Flag, Loader2, Maximize2, Minimize2, SkipForward, Star, X } from "lucide-react";
 import { ItemView, mediaUrl, previewUrl, thumbUrl } from "../api";
+import { formatCapture } from "../format";
 import { ImportLabelsContext } from "../importLabels";
 import { zoomForNewSize } from "../lightbox";
 import { selectable, useStore } from "../store";
@@ -58,20 +59,9 @@ function sliderPosToZoom(p: number, fit: number): number | null {
   return p > 0 ? fit * (ZOOM_MAX / fit) ** (p / 1000) : fit * ZOOM_OUT ** (p / 1000);
 }
 
-function formatCapture(iso: string | null) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return d.toLocaleString(undefined, {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 export default function ImportLightbox({ items, currentId, gen, onSelect, onClose }: Props) {
   const labels = useContext(ImportLabelsContext);
+  const { text } = labels;
   const selected = useStore((s) => s.selected);
   const settings = useStore((s) => s.settings);
   const toggleCheck = useStore((s) => s.toggleCheck);
@@ -474,7 +464,7 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
             <SkipForward size={16} />
           </button>
           <button type="button" onClick={() => setFullscreen((v) => !v)} aria-pressed={fullscreen}
-                  aria-label={fullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"} title={fullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+                  aria-label={text(fullscreen ? "exitFullscreen" : "fullscreen")} title={text(fullscreen ? "exitFullscreen" : "fullscreen")}
                   className={`im-tool ${fullscreen ? "pressed" : ""}`}>
             {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
           </button>
@@ -563,7 +553,7 @@ export default function ImportLightbox({ items, currentId, gen, onSelect, onClos
 
         <div className="im-lightbox-foot">
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-0.5" role="group" aria-label="Rating">
+            <div className="flex items-center gap-0.5" role="group" aria-label={text("rating")}>
               <button type="button" onClick={toggleReject} aria-pressed={item.flag === "reject"} aria-label={labels.reject} title={labels.reject}
                       className={`im-tool reject ${item.flag === "reject" ? "on" : ""}`}>
                 <Ban size={16} />

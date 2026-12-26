@@ -511,7 +511,7 @@ export const useStore = create<State>((set, get) => ({
     set({ immichStatus: { state: "testing" } });
     const r = await api.testImmich(settings, null);
     if (req !== immichReq) return;
-    set({ immichStatus: r.ok ? { state: "ok", version: r.version } : { state: "error", error: r.error ?? "Unknown error" } });
+    set({ immichStatus: r.ok ? { state: "ok", version: r.version } : { state: "error", error: r.error } });
   },
 
   setImmichStatus: (immichStatus) => {

@@ -642,8 +642,8 @@ async fn list_folders(state: State<'_, AppState>, path: String) -> Result<Vec<sc
 /// Ask for a folder to import from. The dialog opens here, not in the page, so
 /// only a folder the user picked is granted for reading.
 #[tauri::command]
-async fn pick_source(app: AppHandle) -> Result<Option<String>, String> {
-    let picked = pick_folder(app.clone(), "Import from folder", None).await?;
+async fn pick_source(app: AppHandle, title: Option<String>) -> Result<Option<String>, String> {
+    let picked = pick_folder(app.clone(), title.unwrap_or_else(|| "Import from folder".into()), None).await?;
     let Some(dir) = picked else { return Ok(None) };
     let state = app.state::<AppState>();
     let granted = state.grants.lock().grant_source(&dir)?;
@@ -652,15 +652,15 @@ async fn pick_source(app: AppHandle) -> Result<Option<String>, String> {
 
 /// Ask for a folder to import into, remembered across launches.
 #[tauri::command]
-async fn pick_destination(app: AppHandle, default_path: Option<String>) -> Result<Option<String>, String> {
-    let picked = pick_folder(app.clone(), "Import into", default_path.map(PathBuf::from)).await?;
+async fn pick_destination(app: AppHandle, title: Option<String>, default_path: Option<String>) -> Result<Option<String>, String> {
+    let picked = pick_folder(app.clone(), title.unwrap_or_else(|| "Import into".into()), default_path.map(PathBuf::from)).await?;
     let Some(dir) = picked else { return Ok(None) };
     let state = app.state::<AppState>();
     let granted = state.grants.lock().grant_dest(&state.catalog, &dir)?;
     Ok(Some(granted.to_string_lossy().to_string()))
 }
 
-async fn pick_folder(app: AppHandle, title: &'static str, start: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+async fn pick_folder(app: AppHandle, title: String, start: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
     use tauri_plugin_dialog::DialogExt;
     tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = app.dialog().file().set_title(title);
